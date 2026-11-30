@@ -200,8 +200,9 @@ def generer_pdf_ot(ot):
 
 
 # ==============================================================================
-# CONNEXION GOOGLE SHEETS (OT + VALIDATION PRÉALABLE LMRA)
+# CONNEXION GOOGLE SHEETS AVEC CACHE (ÉVITE LE DÉPASSEMENT DE QUOTA API)
 # ==============================================================================
+@st.cache_resource
 def get_gspread_client():
     import gspread
     from google.oauth2.service_account import Credentials
@@ -212,10 +213,7 @@ def get_gspread_client():
 
 def get_gsheet():
     client = get_gspread_client()
-    sheet = client.open_by_key(SPREADSHEET_ID).sheet1
-    if sheet.row_values(1) != COLONNES_SHEET:
-        sheet.update("A1:P1", [COLONNES_SHEET])
-    return sheet
+    return client.open_by_key(SPREADSHEET_ID).sheet1
 
 
 def get_lmra_sheet():
@@ -228,25 +226,31 @@ def get_lmra_sheet():
     except gspread.WorksheetNotFound:
         ws = spreadsheet.add_worksheet(title="Validation_LMRA", rows=300, cols=7)
         ws.update("A1:G1", [COLONNES_LMRA_SESSIONS])
-    if ws.row_values(1) != COLONNES_LMRA_SESSIONS:
-        ws.update("A1:G1", [COLONNES_LMRA_SESSIONS])
     return ws
 
 
+@st.cache_data(ttl=20, show_spinner=False)
+def charger_donnees_cache():
+    """Lit les OT depuis Google Sheets avec cache de 20s pour préserver le quota API."""
+    sheet = get_gsheet()
+    all_rows = sheet.get_all_values()
+    if not all_rows or all_rows[0] != COLONNES_SHEET:
+        sheet.update("A1:P1", [COLONNES_SHEET])
+    records = []
+    for row in all_rows[1:]:
+        if any(cell.strip() for cell in row):
+            padded = row + [""] * (len(COLONNES_SHEET) - len(row))
+            records.append(dict(zip(COLONNES_SHEET, padded[:len(COLONNES_SHEET)])))
+    return records
+
+
 def charger_donnees():
-    """Charge toutes les lignes non vides depuis Google Sheets."""
+    """Charge toutes les lignes non vides depuis Google Sheets ou mémoire locale."""
     if "gsheets" in st.secrets:
         try:
-            sheet = get_gsheet()
-            all_rows = sheet.get_all_values()
-            records = []
-            for row in all_rows[1:]:
-                if any(cell.strip() for cell in row):
-                    padded = row + [""] * (len(COLONNES_SHEET) - len(row))
-                    records.append(dict(zip(COLONNES_SHEET, padded[:len(COLONNES_SHEET)])))
-            return records, True
+            return charger_donnees_cache(), True
         except Exception as e:
-            st.sidebar.warning(f"Mode hors-ligne actif (Erreur Sheets : {e})")
+            st.sidebar.warning(f"Mode hors-ligne actif (Quota/Erreur Sheets : {e})")
 
     if "ordres_travail" not in st.session_state:
         st.session_state.ordres_travail = []
@@ -261,6 +265,7 @@ def enregistrer_ot(nouvel_ot, connecte_gsheet):
         next_row = len(all_rows) + 1
         ligne = [str(nouvel_ot.get(col, "")) for col in COLONNES_SHEET]
         sheet.update(f"A{next_row}:P{next_row}", [ligne])
+        st.cache_data.clear()
     else:
         st.session_state.ordres_travail.append(nouvel_ot)
 
@@ -275,19 +280,32 @@ def valider_ot_gsheet(id_ot, connecte_gsheet):
             if idx > 0 and len(row) > 0 and row[0].strip() == id_ot:
                 sheet.update_cell(idx + 1, col_statut, "🟢 Validé par Prof")
                 break
+        st.cache_data.clear()
     else:
         for ot in st.session_state.ordres_travail:
             if ot["ID_OT"] == id_ot:
                 ot["Statut"] = "🟢 Validé par Prof"
 
 
-# --- GESTION DES SOUMISSIONS LMRA AVANT DÉMARRAGE ---
+# --- GESTION DES SOUMISSIONS LMRA AVANT DÉMARRAGE (AVEC CACHE) ---
+@st.cache_data(ttl=15, show_spinner=False)
+def lire_toutes_sessions_lmra_cache():
+    ws = get_lmra_sheet()
+    all_rows = ws.get_all_values()
+    if not all_rows or all_rows[0] != COLONNES_LMRA_SESSIONS:
+        ws.update("A1:G1", [COLONNES_LMRA_SESSIONS])
+    return all_rows
+
+
 def soumettre_lmra_prof(email_eleve, classe, cadre, resume_lmra, connecte_gsheet):
     """Envoie la LMRA complète au professeur pour validation avant UAA5."""
     email_clean = email_eleve.strip().lower()
     if connecte_gsheet:
         ws = get_lmra_sheet()
         all_rows = ws.get_all_values()
+        if not all_rows or all_rows[0] != COLONNES_LMRA_SESSIONS:
+            ws.update("A1:G1", [COLONNES_LMRA_SESSIONS])
+            all_rows = [COLONNES_LMRA_SESSIONS]
         for idx, row in enumerate(all_rows[1:], start=2):
             if len(row) >= 6 and row[1].strip().lower() == email_clean and row[5] == "⏳ En attente validation LMRA":
                 ws.update(f"A{idx}:G{idx}", [[
@@ -295,6 +313,7 @@ def soumettre_lmra_prof(email_eleve, classe, cadre, resume_lmra, connecte_gsheet
                     email_clean, classe, cadre, resume_lmra,
                     "⏳ En attente validation LMRA", ""
                 ]])
+                st.cache_data.clear()
                 return
         next_row = len(all_rows) + 1
         ws.update(f"A{next_row}:G{next_row}", [[
@@ -302,6 +321,7 @@ def soumettre_lmra_prof(email_eleve, classe, cadre, resume_lmra, connecte_gsheet
             email_clean, classe, cadre, resume_lmra,
             "⏳ En attente validation LMRA", ""
         ]])
+        st.cache_data.clear()
     else:
         if "sessions_lmra" not in st.session_state:
             st.session_state.sessions_lmra = []
@@ -323,9 +343,8 @@ def lire_session_lmra_eleve(email_eleve, connecte_gsheet):
     email_clean = email_eleve.strip().lower()
     if connecte_gsheet:
         try:
-            ws = get_lmra_sheet()
-            all_rows = ws.get_all_values()
-            for idx, row in enumerate(reversed(all_rows[1:])):
+            all_rows = lire_toutes_sessions_lmra_cache()
+            for row in reversed(all_rows[1:]):
                 if len(row) >= 6 and row[1].strip().lower() == email_clean:
                     if row[5] in ["⏳ En attente validation LMRA", "🟢 LMRA Validée", "🔴 Échec UAA5 (LMRA refusée)"]:
                         return {
@@ -350,8 +369,7 @@ def lister_lmra_en_attente(connecte_gsheet):
     """Liste toutes les LMRA en attente de décision professeur."""
     if connecte_gsheet:
         try:
-            ws = get_lmra_sheet()
-            all_rows = ws.get_all_values()
+            all_rows = lire_toutes_sessions_lmra_cache()
             res = []
             for idx, row in enumerate(all_rows[1:], start=2):
                 if len(row) >= 6 and row[5] == "⏳ En attente validation LMRA":
@@ -374,14 +392,15 @@ def decider_lmra_prof(item_lmra, decision, motif_refus, connecte_gsheet):
     if connecte_gsheet:
         ws = get_lmra_sheet()
         ws.update(f"F{item_lmra['row_idx']}:G{item_lmra['row_idx']}", [[decision, motif_refus]])
+        st.cache_data.clear()
     else:
         for s in st.session_state.get("sessions_lmra", []):
             if s["Email_Eleve"] == item_lmra["Email_Eleve"] and s["Statut_LMRA"] == "⏳ En attente validation LMRA":
                 s["Statut_LMRA"] = decision
                 s["Motif_Refus"] = motif_refus
 
-    # Si refusé => enregistre automatiquement l'Échec UAA5 dans le registre principal
     if "Échec" in decision:
+        st.cache_data.clear()
         donnees_fraiches, _ = charger_donnees()
         numeros_existants = []
         for x in donnees_fraiches:
@@ -423,6 +442,7 @@ def cloturer_session_lmra(email_eleve, connecte_gsheet):
             for idx, row in enumerate(all_rows[1:], start=2):
                 if len(row) >= 6 and row[1].strip().lower() == email_clean and row[5] in ["🟢 LMRA Validée", "🔴 Échec UAA5 (LMRA refusée)"]:
                     ws.update_cell(idx, 6, "✔️ Clôturée")
+            st.cache_data.clear()
         except Exception:
             pass
     else:
@@ -479,6 +499,7 @@ if menu == "📊 Tableau de bord & Rapports PDF":
     head_l, head_r1 = st.columns([5, 1])
     head_l.header("Tableau de bord de maintenance — Course de canards")
     if head_r1.button("🔄 Actualiser", use_container_width=True):
+        st.cache_data.clear()
         st.rerun()
 
     nb_total = len(ordres_travail)
@@ -597,7 +618,6 @@ elif menu == "🛠️ Maintenance Préventive (UAA5)":
         compteur_h = col_e.text_input("Compteur horaire (h)", placeholder="Ex: 1450")
         heure_debut_saisie = col_f.time_input("Heure de début", value=st.session_state.heure_debut_ot)
 
-    # Vérification immédiate du statut LMRA auprès de Google Sheets
     session_lmra = lire_session_lmra_eleve(email_eleve, mode_gsheet)
     statut_lmra_actuel = session_lmra["Statut_LMRA"] if session_lmra else None
 
@@ -687,7 +707,7 @@ elif menu == "🛠️ Maintenance Préventive (UAA5)":
             )
 
             st.markdown("---")
-            # --- GROUPE C (MÊME AFFICHAGE VERTICAL QUE A ET B) ---
+            # --- GROUPE C ---
             st.markdown("#### C. Risques présents pendant les travaux")
             st.caption("Attendu : NON. Si vous cochez OUI (risque présent), justifiez la mesure prise pour le supprimer ou le limiter.")
             questions_c = [
@@ -736,6 +756,7 @@ elif menu == "🛠️ Maintenance Préventive (UAA5)":
 
             with col_sub2:
                 if st.button("🔄 Vérifier la décision de Mr Piret", use_container_width=True):
+                    st.cache_data.clear()
                     st.rerun()
 
             if not lmra_saisie_complete:
@@ -885,6 +906,7 @@ elif menu == "🛠️ Maintenance Préventive (UAA5)":
             elif ("corrigée" in etat_machine_final) and not correction_txt.strip():
                 st.error("Vous avez indiqué que l'anomalie a été corrigée : décrivez obligatoirement l'action corrective effectuée dans la case 2.")
             else:
+                st.cache_data.clear()
                 donnees_fraiches, _ = charger_donnees()
                 numeros_existants = []
                 for x in donnees_fraiches:
@@ -962,6 +984,7 @@ elif menu == "🔐 Validation Professeur":
         bar_l, bar_m, bar_r = st.columns([3, 1, 1])
         bar_l.success("Session professeur déverrouillée.")
         if bar_m.button("🔄 Actualiser", key="refresh_prof", use_container_width=True):
+            st.cache_data.clear()
             st.rerun()
         bar_r.link_button("📊 Google Sheet", SHEET_URL, use_container_width=True)
 
