@@ -52,7 +52,7 @@ def sync_gmao_classe():
 
 
 # ==============================================================================
-# UTILITAIRES : IDENTITÉ, AFFICHAGE DÉTAILLÉ LMRA & NETTOYAGE PDF
+# UTILITAIRES : IDENTITÉ, STATUT CERTIFICATIF, AFFICHAGE LMRA & NETTOYAGE PDF
 # ==============================================================================
 def extraire_identite_email(email):
     """Extrait automatiquement le Prénom et le NOM depuis prenom.nom@domaine."""
@@ -65,6 +65,18 @@ def extraire_identite_email(email):
         nom = " ".join(morceaux[1:]).upper()
         return prenom, nom
     return identifiant.capitalize(), ""
+
+
+def parser_statut_prof(statut_brut):
+    """Sépare la décision du professeur et l'éventuelle justification stockée dans Statut."""
+    s = str(statut_brut or "").strip()
+    if "| Motif :" in s:
+        dec, motif = s.split("| Motif :", 1)
+        return dec.strip(), motif.strip()
+    if "| Obs :" in s:
+        dec, obs = s.split("| Obs :", 1)
+        return dec.strip(), obs.strip()
+    return s, ""
 
 
 def afficher_resume_lmra_detaille(resume_str):
@@ -94,9 +106,9 @@ def nettoyer_pdf(texte):
         return ""
     s = str(texte)
     remplacements = {
-        "🟢": "[OK]",
+        "🟢": "[REUSSI / OK]",
         "🟠": "[RESERVE]",
-        "🔴": "[ECHEC / HORS SERVICE]",
+        "🔴": "[RATE / ECHEC]",
         "⏳": "[EN ATTENTE]",
         "✔️": "[VALIDE]",
         "⚠️": "[!]",
@@ -124,6 +136,8 @@ def generer_pdf_ot(ot):
     email = ot.get("Email_Eleve", "")
     prenom, nom = extraire_identite_email(email)
     nom_complet = f"{prenom} {nom}".strip()
+    cadre_ot = str(ot.get("Cadre", "")).strip()
+    decision_prof, justificatif_prof = parser_statut_prof(ot.get("Statut", ""))
 
     debut_str = str(ot.get("Date_Debut", ""))
     fin_str = str(ot.get("Date_Fin", ""))
@@ -144,100 +158,156 @@ def generer_pdf_ot(ot):
     pdf.set_fill_color(27, 54, 93)
     pdf.set_text_color(255, 255, 255)
     pdf.set_font("Helvetica", "B", 12.5)
-    pdf.cell(0, 9.5, nettoyer_pdf("RAPPORT D'INTERVENTION GMAO - MAINTENANCE PREVENTIVE"), ln=True, align="C", fill=True)
+    pdf.cell(0, 9, nettoyer_pdf("RAPPORT D'INTERVENTION GMAO - MAINTENANCE PREVENTIVE"), ln=True, align="C", fill=True)
     pdf.set_font("Helvetica", "", 9)
-    pdf.cell(0, 6, nettoyer_pdf("Option EMI - College Notre-Dame Dinant - Mr PIRET (Referentiel UAA5)"), ln=True, align="C", fill=True)
-    pdf.ln(3.5)
+    pdf.cell(0, 5.8, nettoyer_pdf("Option EMI - College Notre-Dame Dinant - Mr PIRET (Referentiel UAA5)"), ln=True, align="C", fill=True)
+    pdf.ln(3)
 
     # --- BLOC 1 : IDENTIFICATION & HORODATAGE ---
     pdf.set_text_color(27, 54, 93)
-    pdf.set_font("Helvetica", "B", 10)
-    pdf.cell(0, 6, nettoyer_pdf(f"1. IDENTIFICATION DE L'INTERVENTION ({ot.get('ID_OT', '')})"), ln=True)
+    pdf.set_font("Helvetica", "B", 9.8)
+    pdf.cell(0, 5.5, nettoyer_pdf(f"1. IDENTIFICATION DE L'INTERVENTION ({ot.get('ID_OT', '')})"), ln=True)
     pdf.set_draw_color(27, 54, 93)
     pdf.line(10, pdf.get_y(), 200, pdf.get_y())
-    pdf.ln(2)
+    pdf.ln(1.8)
 
     pdf.set_text_color(30, 30, 30)
 
     def ligne_double(lbl1, val1, lbl2, val2):
-        pdf.set_font("Helvetica", "B", 9)
-        pdf.cell(36, 5.5, nettoyer_pdf(lbl1))
-        pdf.set_font("Helvetica", "", 9)
-        pdf.cell(59, 5.5, nettoyer_pdf(val1))
-        pdf.set_font("Helvetica", "B", 9)
-        pdf.cell(40, 5.5, nettoyer_pdf(lbl2))
-        pdf.set_font("Helvetica", "", 9)
-        pdf.cell(0, 5.5, nettoyer_pdf(val2), ln=True)
+        pdf.set_font("Helvetica", "B", 8.8)
+        pdf.cell(35, 5.2, nettoyer_pdf(lbl1))
+        pdf.set_font("Helvetica", "", 8.8)
+        pdf.cell(60, 5.2, nettoyer_pdf(val1))
+        pdf.set_font("Helvetica", "B", 8.8)
+        pdf.cell(38, 5.2, nettoyer_pdf(lbl2))
+        pdf.set_font("Helvetica", "", 8.8)
+        pdf.cell(0, 5.2, nettoyer_pdf(val2), ln=True)
 
-    ligne_double("Eleve :", f"{nom_complet} ({ot.get('Classe', '')})", "Cadre pedagogique :", ot.get("Cadre", ""))
+    ligne_double("Eleve :", f"{nom_complet} ({ot.get('Classe', '')})", "Cadre pedagogique :", cadre_ot)
     ligne_double("Adresse e-mail :", email, "Equipement :", ot.get("Machine", ""))
     ligne_double("Date :", date_jour, "Compteur horaire :", str(ot.get("Compteur_h", "N/A")))
     ligne_double("Heure de debut :", heure_debut, "Heure de fin :", f"{heure_fin}{duree_txt}")
-    ligne_double("Decision prof :", ot.get("Statut", ""), "", "")
-    pdf.ln(2.5)
+    ligne_double("Decision prof :", decision_prof, "", "")
+    pdf.ln(2)
 
     # --- BLOC 2 : SÉCURITÉ / LMRA VOLTA ---
     pdf.set_text_color(27, 54, 93)
-    pdf.set_font("Helvetica", "B", 10)
-    pdf.cell(0, 6, nettoyer_pdf("2. ANALYSE DES RISQUES DE DERNIERE MINUTE (LMRA - VOLTA)"), ln=True)
+    pdf.set_font("Helvetica", "B", 9.8)
+    pdf.cell(0, 5.5, nettoyer_pdf("2. ANALYSE DES RISQUES DE DERNIERE MINUTE (LMRA - VOLTA)"), ln=True)
     pdf.line(10, pdf.get_y(), 200, pdf.get_y())
-    pdf.ln(2)
+    pdf.ln(1.8)
 
     pdf.set_text_color(30, 30, 30)
-    pdf.set_font("Helvetica", "", 8.8)
-    pdf.multi_cell(0, 5, nettoyer_pdf(ot.get("LMRA", "Non renseignee")), border=1)
-    pdf.ln(2.5)
+    pdf.set_font("Helvetica", "", 8.5)
+    pdf.multi_cell(0, 4.6, nettoyer_pdf(ot.get("LMRA", "Non renseignee")), border=1)
+    pdf.ln(2)
 
     # --- BLOC 3 : RELEVÉS MÉTROLOGIQUES ---
     pdf.set_text_color(27, 54, 93)
-    pdf.set_font("Helvetica", "B", 10)
-    pdf.cell(0, 6, nettoyer_pdf("3. RELEVES METROLOGIQUES & CONTROLES TECHNIQUES"), ln=True)
+    pdf.set_font("Helvetica", "B", 9.8)
+    pdf.cell(0, 5.5, nettoyer_pdf("3. RELEVES METROLOGIQUES & CONTROLES TECHNIQUES"), ln=True)
     pdf.line(10, pdf.get_y(), 200, pdf.get_y())
-    pdf.ln(2)
+    pdf.ln(1.8)
 
     pdf.set_text_color(30, 30, 30)
-    pdf.set_font("Helvetica", "B", 9)
-    pdf.cell(0, 4.8, nettoyer_pdf("Controles electriques, thermiques et HMI :"), ln=True)
-    pdf.set_font("Helvetica", "", 8.8)
-    pdf.multi_cell(0, 5, nettoyer_pdf(ot.get("Mesures_Elec", "N/A")), border=1)
-    pdf.ln(1.5)
+    pdf.set_font("Helvetica", "B", 8.8)
+    pdf.cell(0, 4.5, nettoyer_pdf("Controles electriques, thermiques et HMI :"), ln=True)
+    pdf.set_font("Helvetica", "", 8.5)
+    pdf.multi_cell(0, 4.6, nettoyer_pdf(ot.get("Mesures_Elec", "N/A")), border=1)
+    pdf.ln(1.2)
 
-    pdf.set_font("Helvetica", "B", 9)
-    pdf.cell(0, 4.8, nettoyer_pdf("Controles pneumatiques, hydrauliques et mecaniques :"), ln=True)
-    pdf.set_font("Helvetica", "", 8.8)
-    pdf.multi_cell(0, 5, nettoyer_pdf(ot.get("Mesures_Pneu", "N/A")), border=1)
-    pdf.ln(2.5)
+    pdf.set_font("Helvetica", "B", 8.8)
+    pdf.cell(0, 4.5, nettoyer_pdf("Controles pneumatiques, hydrauliques et mecaniques :"), ln=True)
+    pdf.set_font("Helvetica", "", 8.5)
+    pdf.multi_cell(0, 4.6, nettoyer_pdf(ot.get("Mesures_Pneu", "N/A")), border=1)
+    pdf.ln(2)
 
     # --- BLOC 4 : DIAGNOSTIC, CORRECTIONS & STATUT FINAL ---
     pdf.set_text_color(27, 54, 93)
-    pdf.set_font("Helvetica", "B", 10)
-    pdf.cell(0, 6, nettoyer_pdf("4. ANOMALIES CONSTATEES, ACTIONS CORRECTIVES & REMISE EN SERVICE"), ln=True)
+    pdf.set_font("Helvetica", "B", 9.8)
+    pdf.cell(0, 5.5, nettoyer_pdf("4. ANOMALIES CONSTATEES, ACTIONS CORRECTIVES & REMISE EN SERVICE"), ln=True)
     pdf.line(10, pdf.get_y(), 200, pdf.get_y())
-    pdf.ln(2)
+    pdf.ln(1.8)
 
     pdf.set_text_color(30, 30, 30)
-    pdf.set_font("Helvetica", "B", 9)
-    pdf.cell(0, 4.8, nettoyer_pdf("Anomalie(s) detectee(s) (detail par point) / Pieces a prevoir :"), ln=True)
-    pdf.set_font("Helvetica", "", 8.8)
-    pdf.multi_cell(0, 5, nettoyer_pdf(ot.get("Anomalies", "RAS")), border=1)
-    pdf.ln(1.5)
+    pdf.set_font("Helvetica", "B", 8.8)
+    pdf.cell(0, 4.5, nettoyer_pdf("Anomalie(s) detectee(s) (detail par point) / Pieces a prevoir :"), ln=True)
+    pdf.set_font("Helvetica", "", 8.5)
+    pdf.multi_cell(0, 4.6, nettoyer_pdf(ot.get("Anomalies", "RAS")), border=1)
+    pdf.ln(1.2)
 
-    pdf.set_font("Helvetica", "B", 9)
-    pdf.cell(0, 4.8, nettoyer_pdf("Action(s) corrective(s) realisee(s) sur place :"), ln=True)
-    pdf.set_font("Helvetica", "", 8.8)
-    pdf.multi_cell(0, 5, nettoyer_pdf(ot.get("Correction_Effectuee", "Aucune")), border=1)
-    pdf.ln(2.5)
+    pdf.set_font("Helvetica", "B", 8.8)
+    pdf.cell(0, 4.5, nettoyer_pdf("Action(s) corrective(s) realisee(s) sur place :"), ln=True)
+    pdf.set_font("Helvetica", "", 8.5)
+    pdf.multi_cell(0, 4.6, nettoyer_pdf(ot.get("Correction_Effectuee", "Aucune")), border=1)
+    pdf.ln(1.8)
 
     pdf.set_fill_color(235, 242, 248)
-    pdf.set_font("Helvetica", "B", 9.5)
-    pdf.cell(0, 7.5, nettoyer_pdf(f"  STATUT FINAL DE L'EQUIPEMENT : {ot.get('Etat_Machine', '')}"), border=1, ln=True, fill=True)
-    pdf.ln(5)
+    pdf.set_font("Helvetica", "B", 9)
+    pdf.cell(0, 6.5, nettoyer_pdf(f"  STATUT FINAL DE L'EQUIPEMENT : {ot.get('Etat_Machine', '')}"), border=1, ln=True, fill=True)
+    pdf.ln(2.5)
 
-    # --- SIGNATURES ---
-    pdf.set_font("Helvetica", "B", 8.5)
-    pdf.cell(90, 19, nettoyer_pdf(f" Signature de l'eleve ({nom_complet}) :"), border=1, align="L")
-    pdf.cell(10, 19, "", border=0)
-    pdf.cell(90, 19, nettoyer_pdf(" Visa Professeur (Mr Piret) - Dossier UAA5 :"), border=1, align="L")
+    # --- BLOC 5 : ÉVALUATION CERTIFICATIVE OFFICIELLE (SI CADRE = CERTIFICATIF) ---
+    if cadre_ot.lower() == "certificatif":
+        pdf.set_text_color(27, 54, 93)
+        pdf.set_font("Helvetica", "B", 9.8)
+        pdf.cell(0, 5.5, nettoyer_pdf("5. EVALUATION CERTIFICATIVE UAA5 (DECISION PROFESSEUR)"), ln=True)
+        pdf.line(10, pdf.get_y(), 200, pdf.get_y())
+        pdf.ln(1.8)
+
+        est_rate = ("Échec" in decision_prof) or ("Raté" in decision_prof)
+        est_reussi = ("Réussi" in decision_prof) or ("Validé" in decision_prof)
+
+        if est_rate:
+            pdf.set_fill_color(255, 235, 238)
+            pdf.set_text_color(183, 28, 28)
+            pdf.set_font("Helvetica", "B", 10)
+            pdf.cell(0, 7, nettoyer_pdf("  RESULTAT DE L'EPREUVE CERTIFICATIVE : RATE (ECHEC UAA5)"), border=1, ln=True, fill=True)
+
+            # Récupérer la justification (soit dans Statut, soit dans Anomalies si échec LMRA)
+            motif_final = justificatif_prof
+            if not motif_final and "Échec sécurité LMRA" in str(ot.get("Anomalies", "")):
+                motif_final = str(ot.get("Anomalies", "")).replace("Échec sécurité LMRA :", "").strip()
+            if not motif_final:
+                motif_final = "Non-respect des exigences techniques ou de securite UAA5."
+
+            pdf.set_text_color(30, 30, 30)
+            pdf.set_font("Helvetica", "B", 8.8)
+            pdf.multi_cell(0, 5, nettoyer_pdf(f"Justification de l'echec : {motif_final}"), border=1)
+        elif est_reussi:
+            pdf.set_fill_color(232, 245, 233)
+            pdf.set_text_color(27, 94, 32)
+            pdf.set_font("Helvetica", "B", 10)
+            pdf.cell(0, 7, nettoyer_pdf("  RESULTAT DE L'EPREUVE CERTIFICATIVE : REUSSI (UAA5 VALIDEE)"), border=1, ln=True, fill=True)
+            if justificatif_prof:
+                pdf.set_text_color(30, 30, 30)
+                pdf.set_font("Helvetica", "", 8.8)
+                pdf.multi_cell(0, 5, nettoyer_pdf(f"Observations du professeur : {justificatif_prof}"), border=1)
+        else:
+            pdf.set_fill_color(255, 248, 225)
+            pdf.set_text_color(130, 90, 0)
+            pdf.set_font("Helvetica", "B", 9.5)
+            pdf.cell(0, 7, nettoyer_pdf("  RESULTAT DE L'EPREUVE CERTIFICATIVE : EN ATTENTE DE VALIDATION PROFESSEUR"), border=1, ln=True, fill=True)
+
+        pdf.ln(3)
+    else:
+        if justificatif_prof:
+            pdf.set_text_color(30, 30, 30)
+            pdf.set_font("Helvetica", "", 8.8)
+            pdf.multi_cell(0, 5, nettoyer_pdf(f"Remarque du professeur : {justificatif_prof}"), border=1)
+            pdf.ln(2.5)
+
+    # --- SIGNATURES (ÉLÈVE & PROFESSEUR) ---
+    pdf.set_text_color(20, 20, 20)
+    pdf.set_font("Helvetica", "B", 8.8)
+    y_sig = pdf.get_y()
+    pdf.rect(10, y_sig, 90, 22)
+    pdf.rect(110, y_sig, 90, 22)
+
+    pdf.set_xy(12, y_sig + 1.5)
+    pdf.cell(86, 4.5, nettoyer_pdf(f"Signature de l'eleve ({nom_complet}) :"))
+    pdf.set_xy(112, y_sig + 1.5)
+    pdf.cell(86, 4.5, nettoyer_pdf("Signature Professeur (Mr PIRET) - Visa UAA5 :"))
 
     return bytes(pdf.output())
 
@@ -313,21 +383,27 @@ def enregistrer_ot(nouvel_ot, connecte_gsheet):
         st.session_state.ordres_travail.append(nouvel_ot)
 
 
-def valider_ot_gsheet(id_ot, connecte_gsheet):
-    """Met à jour le statut de validation professeur sur la ligne correspondante."""
+def evaluer_ot_final_gsheet(id_ot, reussi, commentaire_prof, connecte_gsheet):
+    """Enregistre la décision finale (Réussi ou Raté + justification) sur la ligne de l'OT."""
+    comm = commentaire_prof.strip()
+    if reussi:
+        nouveau_statut = f"🟢 Réussi (Validé par Prof) | Obs : {comm}" if comm else "🟢 Réussi (Validé par Prof)"
+    else:
+        nouveau_statut = f"🔴 Raté (Échec UAA5) | Motif : {comm}" if comm else "🔴 Raté (Échec UAA5)"
+
     if connecte_gsheet:
         sheet = get_gsheet()
         all_rows = sheet.get_all_values()
         col_statut = COLONNES_SHEET.index("Statut") + 1
         for idx, row in enumerate(all_rows):
             if idx > 0 and len(row) > 0 and row[0].strip() == id_ot:
-                sheet.update_cell(idx + 1, col_statut, "🟢 Validé par Prof")
+                sheet.update_cell(idx + 1, col_statut, nouveau_statut)
                 break
         st.cache_data.clear()
     else:
         for ot in st.session_state.ordres_travail:
             if ot["ID_OT"] == id_ot:
-                ot["Statut"] = "🟢 Validé par Prof"
+                ot["Statut"] = nouveau_statut
 
 
 # --- GESTION DES SOUMISSIONS LMRA AVANT DÉMARRAGE (AVEC CACHE) ---
@@ -453,6 +529,7 @@ def decider_lmra_prof(item_lmra, decision, motif_refus, connecte_gsheet):
         prochain_num = (max(numeros_existants) + 1) if numeros_existants else 1
         nouvel_id = f"OT-2026-{prochain_num:03d}"
         maintenant_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+        motif_clean = motif_refus.strip() if motif_refus else "Piège(s) de sécurité non détecté(s) lors de la LMRA"
 
         ot_echec = {
             "ID_OT": nouvel_id,
@@ -467,10 +544,10 @@ def decider_lmra_prof(item_lmra, decision, motif_refus, connecte_gsheet):
             "Mesures_Elec": "Intervention non autorisée (Échec étape sécurité LMRA)",
             "Mesures_Pneu": "N/A",
             "Compteur_h": "N/A",
-            "Anomalies": f"Échec sécurité LMRA : {motif_refus}" if motif_refus else "Échec sécurité LMRA (Piège non détecté)",
+            "Anomalies": f"Échec sécurité LMRA : {motif_clean}",
             "Correction_Effectuee": "Aucune - Accès machine refusé par le professeur",
             "Etat_Machine": "🔴 Intervention non démarrée (Échec LMRA)",
-            "Statut": "🔴 Échec UAA5 (LMRA refusée)"
+            "Statut": f"🔴 Raté (Échec LMRA) | Motif : {motif_clean}"
         }
         enregistrer_ot(ot_echec, connecte_gsheet)
 
@@ -552,14 +629,14 @@ if menu == "📊 Tableau de bord & Rapports PDF":
 
     nb_total = len(ordres_travail)
     nb_attente = sum(1 for x in ordres_travail if "attente" in str(x.get("Statut", "")))
-    nb_valides = sum(1 for x in ordres_travail if "Validé" in str(x.get("Statut", "")))
-    nb_echecs = sum(1 for x in ordres_travail if "Échec" in str(x.get("Statut", "")))
+    nb_valides = sum(1 for x in ordres_travail if ("Validé" in str(x.get("Statut", "")) or "Réussi" in str(x.get("Statut", ""))))
+    nb_echecs = sum(1 for x in ordres_travail if ("Échec" in str(x.get("Statut", "")) or "Raté" in str(x.get("Statut", ""))))
 
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Ordres de Travail (Total)", nb_total)
     c2.metric("En attente validation prof", nb_attente)
-    c3.metric("OT Validés", nb_valides)
-    c4.metric("Échecs sécurité (LMRA)", nb_echecs)
+    c3.metric("OT Réussis / Validés", nb_valides)
+    c4.metric("Échecs / Ratés (UAA5)", nb_echecs)
 
     st.divider()
 
@@ -572,7 +649,8 @@ if menu == "📊 Tableau de bord & Rapports PDF":
         for ot in ordres_travail:
             p, n = extraire_identite_email(ot.get("Email_Eleve", ""))
             identite = f"{p} {n}".strip() if n else ot.get("Email_Eleve", "Inconnu")
-            options_ot.append(f"{ot.get('ID_OT', '')} — {identite} ({ot.get('Cadre', '')}) • {ot.get('Date_Debut', '')} [{ot.get('Statut', '')}]")
+            dec_court, _ = parser_statut_prof(ot.get("Statut", ""))
+            options_ot.append(f"{ot.get('ID_OT', '')} — {identite} ({ot.get('Cadre', '')}) • {ot.get('Date_Debut', '')} [{dec_court}]")
 
         choix_index = st.selectbox(
             "Sélectionnez l'intervention à afficher :",
@@ -582,6 +660,7 @@ if menu == "📊 Tableau de bord & Rapports PDF":
         )
         ot_sel = ordres_travail[choix_index]
         prenom_sel, nom_sel = extraire_identite_email(ot_sel.get("Email_Eleve", ""))
+        dec_sel, justif_sel = parser_statut_prof(ot_sel.get("Statut", ""))
 
         with st.container(border=True):
             top_l, top_r = st.columns([3, 1])
@@ -605,6 +684,14 @@ if menu == "📊 Tableau de bord & Rapports PDF":
                     type="primary",
                     use_container_width=True
                 )
+
+            if str(ot_sel.get("Cadre", "")).lower() == "certificatif":
+                if "Raté" in dec_sel or "Échec" in dec_sel:
+                    st.error(f"🛑 **ÉPREUVE CERTIFICATIVE : RATÉE** — {justif_sel if justif_sel else 'Échec UAA5'}")
+                elif "Réussi" in dec_sel or "Validé" in dec_sel:
+                    st.success(f"🎓 **ÉPREUVE CERTIFICATIVE : RÉUSSIE** {('— ' + justif_sel) if justif_sel else ''}")
+                else:
+                    st.info("⏳ **ÉPREUVE CERTIFICATIVE :** En attente d'évaluation par Mr Piret.")
 
             st.markdown("**🛡️ LMRA VOLTA :**")
             afficher_resume_lmra_detaille(ot_sel.get("LMRA", "Non renseignée"))
@@ -631,7 +718,7 @@ if menu == "📊 Tableau de bord & Rapports PDF":
                 st.markdown("**🔧 Action corrective réalisée sur place**")
                 st.write(ot_sel.get("Correction_Effectuee", "Aucune"))
 
-            st.markdown(f"**État final de la machine :** {ot_sel.get('Etat_Machine', 'N/A')}   •   **Décision :** {ot_sel.get('Statut', '')}")
+            st.markdown(f"**État final de la machine :** {ot_sel.get('Etat_Machine', 'N/A')}   •   **Décision :** {dec_sel}")
 
         st.divider()
 
@@ -1137,7 +1224,7 @@ elif menu == "🔌 Réalisation & Câblage (À venir)":
     st.info("Ce module intégrera les codes exercices (EX/SA/TP), le câblage et le paramétrage variateur/API.")
 
 # ==============================================================================
-# VUE 5 : VALIDATION PROFESSEUR (CONTRÔLE LMRA DÉTAILLÉ + CLÔTURE FINALE OT)
+# VUE 5 : VALIDATION PROFESSEUR (CONTRÔLE LMRA DÉTAILLÉ + ÉVALUATION FINALE OT)
 # ==============================================================================
 elif menu == "🔐 Validation Professeur":
     st.header("Espace Professeur — Contrôle LMRA & Validation des rapports GMAO")
@@ -1202,7 +1289,8 @@ elif menu == "🔐 Validation Professeur":
                     afficher_resume_lmra_detaille(item["Resume_LMRA"])
 
                     motif_refus = st.text_input(
-                        "Motif en cas de refus / Échec UAA5 (ex: Piège éclairage ou consignation non vu) :",
+                        "Motif en cas de refus / Échec UAA5 (obligatoire si refusé — figurera sur le PDF) :",
+                        placeholder="Ex: Absence d'éclairage de sécurité et câble dénudé non repérés lors de la LMRA.",
                         key=f"refus_txt_{idx_l}_{item['Email_Eleve']}"
                     )
                     col_btn_ok, col_btn_ko = st.columns(2)
@@ -1213,14 +1301,17 @@ elif menu == "🔐 Validation Professeur":
                             st.rerun()
                     with col_btn_ko:
                         if st.button("🔴 Refuser LMRA (Échec UAA5)", key=f"ko_lmra_{idx_l}_{item['Email_Eleve']}", use_container_width=True):
-                            decider_lmra_prof(item, "🔴 Échec UAA5 (LMRA refusée)", motif_refus.strip(), mode_gsheet)
-                            st.toast(f"Échec UAA5 enregistré pour {p_l} {n_l}.")
-                            st.rerun()
+                            if not motif_refus.strip():
+                                st.error("Veuillez indiquer le motif de refus avant de prononcer l'échec.")
+                            else:
+                                decider_lmra_prof(item, "🔴 Échec UAA5 (LMRA refusée)", motif_refus.strip(), mode_gsheet)
+                                st.toast(f"Échec UAA5 enregistré pour {p_l} {n_l}.")
+                                st.rerun()
 
         st.divider()
 
         # --- ÉTAPE 2 : RAPPORTS D'INTERVENTION EN ATTENTE DE VALIDATION FINALE ---
-        st.subheader("📋 2. Rapports GMAO en attente de validation finale")
+        st.subheader("📋 2. Rapports GMAO en attente de validation finale (Réussi / Raté)")
         en_attente = [ot for ot in ordres_travail if "attente" in str(ot.get("Statut", ""))]
 
         if not en_attente:
@@ -1228,24 +1319,41 @@ elif menu == "🔐 Validation Professeur":
         else:
             for ot in en_attente:
                 p_val, n_val = extraire_identite_email(ot.get("Email_Eleve", ""))
+                est_certif = (str(ot.get("Cadre", "")).lower() == "certificatif")
                 with st.container(border=True):
-                    c1, c2 = st.columns([4, 1])
-                    with c1:
-                        st.markdown(f"### {ot['ID_OT']} — {p_val} {n_val} (`{ot['Cadre']}`)")
-                        st.write(f"**E-mail :** {ot['Email_Eleve']} ({ot['Classe']}) | **Début :** {ot.get('Date_Debut', '')} | **Fin :** {ot.get('Date_Fin', '')}")
-                        st.markdown("**LMRA VOLTA :**")
-                        afficher_resume_lmra_detaille(ot.get("LMRA", "N/A"))
-                        st.write(f"**Élec/Thermique/HMI :** {ot['Mesures_Elec']}")
-                        st.write(f"**Pneumatique/Méca :** {ot['Mesures_Pneu']} | **Compteur :** {ot['Compteur_h']}")
-                        st.markdown("**Anomalie(s) détectée(s) :**")
-                        for a_line in str(ot.get("Anomalies", "RAS")).split(" | "):
-                            st.write(f"- {a_line}")
-                        st.write(f"**Action corrective réalisée :** {ot.get('Correction_Effectuee', 'Aucune')}")
-                        st.write(f"**État final déclaré :** {ot.get('Etat_Machine', 'N/A')}")
-                    with c2:
-                        if st.button("✔️ Valider (Prof)", key=f"btn_{ot['ID_OT']}", type="primary", use_container_width=True):
-                            valider_ot_gsheet(ot["ID_OT"], mode_gsheet)
-                            st.toast(f"Ordre de travail {ot['ID_OT']} validé !")
+                    badge_cadre = "🎓 CERTIFICATIF" if est_certif else "📘 FORMATIF"
+                    st.markdown(f"### {ot['ID_OT']} — {p_val} {n_val} ({badge_cadre})")
+                    st.write(f"**E-mail :** {ot['Email_Eleve']} ({ot['Classe']}) | **Début :** {ot.get('Date_Debut', '')} | **Fin :** {ot.get('Date_Fin', '')}")
+                    st.markdown("**LMRA VOLTA :**")
+                    afficher_resume_lmra_detaille(ot.get("LMRA", "N/A"))
+                    st.write(f"**Élec/Thermique/HMI :** {ot['Mesures_Elec']}")
+                    st.write(f"**Pneumatique/Méca :** {ot['Mesures_Pneu']} | **Compteur :** {ot['Compteur_h']}")
+                    st.markdown("**Anomalie(s) détectée(s) :**")
+                    for a_line in str(ot.get("Anomalies", "RAS")).split(" | "):
+                        st.write(f"- {a_line}")
+                    st.write(f"**Action corrective réalisée :** {ot.get('Correction_Effectuee', 'Aucune')}")
+                    st.write(f"**État final déclaré :** {ot.get('Etat_Machine', 'N/A')}")
+
+                    st.divider()
+                    justif_eval = st.text_input(
+                        "Justificatif / Observations du professeur (obligatoire si Raté — figurera sur le PDF) :",
+                        placeholder="Ex: Panne capteur S2 non diagnostiquée / Oubli de consignation avant ouverture coffret...",
+                        key=f"justif_eval_{ot['ID_OT']}"
+                    )
+
+                    col_v_ok, col_v_ko = st.columns(2)
+                    with col_v_ok:
+                        if st.button("🟢 Réussi (Valider l'épreuve)", key=f"btn_ok_{ot['ID_OT']}", type="primary", use_container_width=True):
+                            evaluer_ot_final_gsheet(ot["ID_OT"], True, justif_eval, mode_gsheet)
+                            st.toast(f"Ordre de travail {ot['ID_OT']} marqué RÉUSSI !")
                             st.rerun()
+                    with col_v_ko:
+                        if st.button("🔴 Raté (Échec UAA5 + Justificatif)", key=f"btn_ko_{ot['ID_OT']}", use_container_width=True):
+                            if not justif_eval.strip():
+                                st.error("Veuillez saisir le justificatif de l'échec dans le champ ci-dessus avant de valider.")
+                            else:
+                                evaluer_ot_final_gsheet(ot["ID_OT"], False, justif_eval, mode_gsheet)
+                                st.toast(f"Ordre de travail {ot['ID_OT']} marqué RATÉ.")
+                                st.rerun()
     elif pin:
         st.error("Code PIN incorrect.")
