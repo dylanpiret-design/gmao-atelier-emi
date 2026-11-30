@@ -30,7 +30,29 @@ COLONNES_LMRA_SESSIONS = [
 ]
 
 # ==============================================================================
-# UTILITAIRES : EXTRACTION NOM/PRÉNOM & NETTOYAGE PDF
+# MÉMORISATION DE L'IDENTITÉ ÉLÈVE (SESSION & PARAMÈTRES URL)
+# ==============================================================================
+CLASSES_DISPO = ["6TQ", "5TQ", "4TQ"]
+
+if "gmao_eleve_email" not in st.session_state:
+    param_url = st.query_params.get("eleve", "")
+    st.session_state["gmao_eleve_email"] = str(param_url).strip().lower() if param_url else ""
+
+if "gmao_eleve_classe" not in st.session_state:
+    param_cl = st.query_params.get("classe", "6TQ")
+    st.session_state["gmao_eleve_classe"] = param_cl if param_cl in CLASSES_DISPO else "6TQ"
+
+
+def sync_gmao_email():
+    st.session_state["gmao_eleve_email"] = st.session_state.get("input_gmao_email", "").strip().lower()
+
+
+def sync_gmao_classe():
+    st.session_state["gmao_eleve_classe"] = st.session_state.get("input_gmao_classe", "6TQ")
+
+
+# ==============================================================================
+# UTILITAIRES : IDENTITÉ, AFFICHAGE DÉTAILLÉ LMRA & NETTOYAGE PDF
 # ==============================================================================
 def extraire_identite_email(email):
     """Extrait automatiquement le Prénom et le NOM depuis prenom.nom@domaine."""
@@ -43,6 +65,27 @@ def extraire_identite_email(email):
         nom = " ".join(morceaux[1:]).upper()
         return prenom, nom
     return identifiant.capitalize(), ""
+
+
+def afficher_resume_lmra_detaille(resume_str):
+    """Affiche clairement point par point les réponses NON (A/B) et OUI (C) justifiées par l'élève."""
+    blocs = str(resume_str or "").split(" | ")
+    for bloc in blocs:
+        bloc = bloc.strip()
+        if not bloc:
+            continue
+        if "->" in bloc:
+            titre_groupe, contenu = bloc.split("->", 1)
+            st.markdown(f"**{titre_groupe.strip()} :**")
+            items = [x.strip() for x in contenu.split(" ; ") if x.strip()]
+            for item in items:
+                if " : " in item:
+                    q_part, j_part = item.split(" : ", 1)
+                    st.markdown(f"- **{q_part.strip()}** → *{j_part.strip()}*")
+                else:
+                    st.markdown(f"- {item}")
+        else:
+            st.markdown(f"- ✅ *{bloc}*")
 
 
 def nettoyer_pdf(texte):
@@ -154,7 +197,7 @@ def generer_pdf_ot(ot):
 
     pdf.set_text_color(30, 30, 30)
     pdf.set_font("Helvetica", "B", 9)
-    pdf.cell(0, 4.8, nettoyer_pdf("Controles electriques et thermiques :"), ln=True)
+    pdf.cell(0, 4.8, nettoyer_pdf("Controles electriques, thermiques et HMI :"), ln=True)
     pdf.set_font("Helvetica", "", 8.8)
     pdf.multi_cell(0, 5, nettoyer_pdf(ot.get("Mesures_Elec", "N/A")), border=1)
     pdf.ln(1.5)
@@ -174,7 +217,7 @@ def generer_pdf_ot(ot):
 
     pdf.set_text_color(30, 30, 30)
     pdf.set_font("Helvetica", "B", 9)
-    pdf.cell(0, 4.8, nettoyer_pdf("Anomalie(s) detectee(s) / Pieces a prevoir :"), ln=True)
+    pdf.cell(0, 4.8, nettoyer_pdf("Anomalie(s) detectee(s) (detail par point) / Pieces a prevoir :"), ln=True)
     pdf.set_font("Helvetica", "", 8.8)
     pdf.multi_cell(0, 5, nettoyer_pdf(ot.get("Anomalies", "RAS")), border=1)
     pdf.ln(1.5)
@@ -474,6 +517,11 @@ with st.sidebar:
         st.success("🟢 Base Google Sheets connectée")
     else:
         st.info("🟡 Mode démonstration (Mémoire locale)")
+
+    if st.session_state["gmao_eleve_email"] and "@" in st.session_state["gmao_eleve_email"]:
+        p_sb, n_sb = extraire_identite_email(st.session_state["gmao_eleve_email"])
+        st.info(f"👤 Élève connecté :\n**{p_sb} {n_sb}** ({st.session_state['gmao_eleve_classe']})")
+
     st.divider()
 
     menu = st.radio(
@@ -558,12 +606,13 @@ if menu == "📊 Tableau de bord & Rapports PDF":
                     use_container_width=True
                 )
 
-            st.markdown(f"**🛡️ LMRA VOLTA :** {ot_sel.get('LMRA', 'Non renseignée')}")
+            st.markdown("**🛡️ LMRA VOLTA :**")
+            afficher_resume_lmra_detaille(ot_sel.get("LMRA", "Non renseignée"))
             st.divider()
 
             col_m1, col_m2 = st.columns(2)
             with col_m1:
-                st.markdown("**⚡ Relevés Électriques & Thermiques**")
+                st.markdown("**⚡ Relevés Électriques, Thermiques & HMI**")
                 st.info(ot_sel.get("Mesures_Elec", "N/A"))
             with col_m2:
                 st.markdown("**💨 Relevés Pneumatiques, Méca & Compteur**")
@@ -576,7 +625,8 @@ if menu == "📊 Tableau de bord & Rapports PDF":
                 if anom == "RAS":
                     st.success("RAS (Aucune anomalie détectée)")
                 else:
-                    st.warning(anom)
+                    for a_item in anom.split(" | "):
+                        st.warning(a_item)
             with col_d2:
                 st.markdown("**🔧 Action corrective réalisée sur place**")
                 st.write(ot_sel.get("Correction_Effectuee", "Aucune"))
@@ -604,8 +654,20 @@ elif menu == "🛠️ Maintenance Préventive (UAA5)":
     with st.container(border=True):
         st.subheader("Identification de l'Ordre de Travail")
         col_a, col_b, col_c = st.columns([2, 1, 1.5])
-        email_eleve = col_a.text_input("E-mail Chromebook (prenom.nom@...)", placeholder="martin.dupont@ecole.be")
-        classe = col_b.selectbox("Classe", ["6TQ", "5TQ", "4TQ"])
+        email_eleve = col_a.text_input(
+            "E-mail Chromebook (prenom.nom@...)",
+            value=st.session_state["gmao_eleve_email"],
+            placeholder="martin.dupont@ecole.be",
+            key="input_gmao_email",
+            on_change=sync_gmao_email
+        )
+        classe = col_b.selectbox(
+            "Classe",
+            CLASSES_DISPO,
+            index=CLASSES_DISPO.index(st.session_state["gmao_eleve_classe"]),
+            key="input_gmao_classe",
+            on_change=sync_gmao_classe
+        )
         cadre = col_c.selectbox("Cadre pédagogique", ["Formatif", "Certificatif"])
 
         if email_eleve and "@" in email_eleve:
@@ -640,7 +702,7 @@ elif menu == "🛠️ Maintenance Préventive (UAA5)":
         st.subheader("🛡️ Étape 1 obligatoire : LMRA — Analyse des Risques de Dernière Minute (VOLTA)")
         if lmra_deja_validee:
             st.success("✅ **LMRA VALIDÉE PAR MR PIRET** — Vous êtes autorisé à réaliser la maintenance préventive ci-dessous.")
-            st.caption(f"Synthèse enregistrée : {session_lmra.get('Resume_LMRA', '')}")
+            afficher_resume_lmra_detaille(session_lmra.get("Resume_LMRA", ""))
         else:
             st.caption("Inspectez attentivement le poste. Pour chaque question, répondez OUI ou NON. Si vous répondez « NON » dans A ou B, ou « OUI » dans C, justifiez obligatoirement ci-dessous avant de soumettre à Mr Piret.")
 
@@ -772,117 +834,201 @@ elif menu == "🛠️ Maintenance Préventive (UAA5)":
         st.error("🛑 **GAMME DE MAINTENANCE VERROUILLÉE** — Vous ne pouvez pas démarrer l'intervention sur la Course de canards tant que Mr Piret n'a pas validé votre LMRA.")
         st.stop()
 
-    def ligne_gamme(label, key):
-        c_lbl, c_btn = st.columns([3, 2])
+    # ==========================================================================
+    # ÉTAPE 2 : GAMME STRUCTURÉE EN 2 PHASES (SOUS TENSION vs HORS TENSION)
+    # ==========================================================================
+    st.subheader("📋 Étape 2 : Gamme de maintenance préventive (Organisation Sous Tension / Hors Tension)")
+    st.info("💡 **Méthode de travail UAA5 :** Réalisez d'abord tous les contrôles fonctionnels et mesures **SOUS TENSION (Phase A)**, puis consignez l'installation (8 Règles d'Or + VAT) pour effectuer les opérations internes **HORS TENSION (Phase B)**. Aucune case n'est pré-cochée : vous voyez exactement ce qu'il reste à contrôler.")
+
+    anomalies_detectees = []
+    points_non_coches = []
+    justifs_anomalies_manquantes = []
+    total_points_gamme = 0
+    points_completes = 0
+
+    def ligne_gamme(categorie, label, key):
+        global total_points_gamme, points_completes
+        total_points_gamme += 1
+
+        c_stat, c_lbl, c_btn = st.columns([0.35, 3.15, 2.0])
+        choix_actuel = st.session_state.get(key, None)
+        if choix_actuel is None:
+            c_stat.markdown("⬜")
+        elif choix_actuel == "Conforme":
+            c_stat.markdown("✅")
+        elif choix_actuel == "Anomalie":
+            c_stat.markdown("⚠️")
+        else:
+            c_stat.markdown("➖")
+
         c_lbl.markdown(f"**{label}**")
         choix = c_btn.radio(
             label,
             ["Conforme", "Anomalie", "N/A"],
+            index=None,
             horizontal=True,
             label_visibility="collapsed",
             key=key
         )
+
+        if choix is None:
+            points_non_coches.append(f"[{categorie}] {label}")
+        else:
+            points_completes += 1
+            if choix == "Anomalie":
+                justif_pt = st.text_input(
+                    f"⚠️ Justification obligatoire de l'anomalie — « {label} » :",
+                    placeholder="Expliquez précisément ce qui est non conforme sur ce point...",
+                    key=f"justif_pt_{key}"
+                )
+                if not justif_pt.strip():
+                    justifs_anomalies_manquantes.append(f"[{categorie}] {label}")
+                else:
+                    anomalies_detectees.append(f"[{categorie}] {label} -> {justif_pt.strip()}")
+
         return choix
 
-    anomalies_detectees = []
+    # --- NAVIGATION PAR ONGLETS : PHASE A (SOUS TENSION) & PHASE B (HORS TENSION) ---
+    tab_sous_tension, tab_hors_tension = st.tabs([
+        "⚡ PHASE A : Opérations SOUS TENSION (Essais, Mesures, HMI, FRL, ARU)",
+        "🔒 PHASE B : Opérations HORS TENSION (Après Consignation & VAT)"
+    ])
 
-    # --- 1. NETTOYAGE ---
-    with st.expander("1. NETTOYAGE", expanded=True):
-        for lbl, k in [
-            ("Ensemble : coffret et machine", "net_1"),
-            ("Actionneurs (moteurs, vérins, etc.)", "net_2"),
-            ("Capteurs : têtes et réflecteurs", "net_3")
-        ]:
-            if ligne_gamme(lbl, k) == "Anomalie":
-                anomalies_detectees.append(f"[Nettoyage] {lbl}")
+    # ==========================================================================
+    # PHASE A : SOUS TENSION
+    # ==========================================================================
+    with tab_sous_tension:
+        st.warning("⚡ **INSTALLATION SOUS TENSION** — Portez vos EPI adaptés. Ne touchez à aucune partie nue sous tension.")
 
-    # --- 2. CONTRÔLES ET TESTS (ÉLECTRIQUE ET AUTOMATISME) ---
-    with st.expander("2. CONTRÔLES ET TESTS (Électrique et Automatisme)", expanded=True):
-        for lbl, k in [
-            ("Câbles et réseaux : vérifier câbles et tensions", "elec_1"),
-            ("Actionneurs et capteurs : tester en mode MANU ou via HMI", "elec_2"),
-            ("Mode Auto et diagnostic : vérifier fonctionnement en Auto et liste d'erreurs HMI", "elec_3"),
-            ("Armoire : vérifier ventilateurs, filtres et voyants en façade", "elec_4"),
-            ("Thermostat d'armoire : vérifier le réglage (selon données techniques)", "elec_5"),
-            ("Température : contrôler l'absence d'échauffement anormal", "elec_6")
-        ]:
-            if ligne_gamme(lbl, k) == "Anomalie":
-                anomalies_detectees.append(f"[Élec/Auto] {lbl}")
+        with st.expander("A1. CONTRÔLES FONCTIONNELS, ÉLECTRIQUES & THERMIQUES (Sous tension)", expanded=True):
+            for lbl, k in [
+                ("Câbles et réseaux : vérifier l'état extérieur des câbles et relever les tensions", "st_elec_1"),
+                ("Actionneurs et capteurs : tester les mouvements en mode MANU ou via HMI", "st_elec_2"),
+                ("Mode Auto et diagnostic : vérifier le cycle Auto et relever les erreurs dans le HMI", "st_elec_3"),
+                ("Armoire (façade & ventilation) : vérifier ventilateurs, filtres et voyants", "st_elec_4"),
+                ("Température : contrôler l'absence d'échauffement anormal (coffret / moteurs)", "st_elec_6")
+            ]:
+                ligne_gamme("Sous tension - Élec/Auto", lbl, k)
 
-        st.markdown("---")
-        st.markdown("##### 📏 Relevés électriques et thermiques")
-        m1, m2, m3, m4 = st.columns(4)
-        u_l1l2 = m1.number_input("Tension L1-L2 (V)", value=400.0, step=0.5)
-        u_l2l3 = m2.number_input("Tension L2-L3 (V)", value=400.0, step=0.5)
-        u_l3l1 = m3.number_input("Tension L3-L1 (V)", value=400.0, step=0.5)
-        u_24v = m4.number_input("Tension commande 24V DC (V)", value=24.0, step=0.1)
+            st.markdown("---")
+            st.markdown("##### 📏 Relevés électriques et thermiques")
+            m1, m2, m3, m4 = st.columns(4)
+            u_l1l2 = m1.number_input("Tension L1-L2 (V)", value=400.0, step=0.5)
+            u_l2l3 = m2.number_input("Tension L2-L3 (V)", value=400.0, step=0.5)
+            u_l3l1 = m3.number_input("Tension L3-L1 (V)", value=400.0, step=0.5)
+            u_24v = m4.number_input("Tension commande 24V DC (V)", value=24.0, step=0.1)
 
-        t1, t2, t3 = st.columns(3)
-        t_thermostat = t1.number_input("Réglage thermostat (°C)", value=35, step=1)
-        t_armoire = t2.number_input("Température mesurée (°C)", value=22, step=1)
-        defauts_hmi = t3.text_input("Liste d'erreurs / défauts HMI", value="Aucun défaut")
+            t1, t2 = st.columns(2)
+            t_thermostat = t1.number_input("Réglage thermostat armoire (°C)", value=35, step=1)
+            t_armoire = t2.number_input("Température mesurée armoire (°C)", value=22, step=1)
 
-    # --- 3. MÉCANIQUE ET SERRAGE ---
-    with st.expander("3. MÉCANIQUE ET SERRAGE", expanded=True):
-        for lbl, k in [
-            ("Serrage (vis) : borniers, fixations, cosses (tournevis dynamométrique)", "meca_1"),
-            ("Vérification des bornes de la plaque à bornes MAT", "meca_2"),
-            ("Transmissions : état/tension courroies, chaînes, accouplements et roulements", "meca_3")
-        ]:
-            if ligne_gamme(lbl, k) == "Anomalie":
-                anomalies_detectees.append(f"[Mécanique] {lbl}")
+            st.markdown("---")
+            st.markdown("##### 🖥️ Relevé des erreurs et alarmes présentes dans le HMI (Pupitre)")
+            aucun_defaut_hmi = st.checkbox("Aucun défaut actif ni historique d'erreur dans le HMI", value=False, key="chk_no_hmi")
+            defauts_hmi_liste = st.text_area(
+                "Listez ci-dessous toutes les erreurs / alarmes relevées dans le HMI (une erreur par ligne) :",
+                placeholder="Ex:\n- Erreur E04 : Défaut capteur fin de course vérin 2\n- Alarme A12 : Seuil pression pneumatique bas\n- Défaut communication variateur...",
+                height=115,
+                disabled=aucun_defaut_hmi,
+                key="txt_defauts_hmi"
+            )
 
-        obs_meca = st.text_input("Observations mécaniques / Couple de serrage", placeholder="Ex: Resserrage borniers à 2,5 Nm OK")
+        with st.expander("A2. PNEUMATIQUE ET HYDRAULIQUE (Sous pression)", expanded=True):
+            for lbl, k in [
+                ("Étanchéité : vérifier l'absence de fuite sur les circuits pneumatiques et hydrauliques", "st_pneu_1"),
+                ("Unité de conditionnement d'air (FRL) : niveau d'huile, état du filtre et condensats", "st_pneu_2"),
+                ("Pression : vérifier et adapter selon les données techniques de la machine", "st_pneu_3")
+            ]:
+                ligne_gamme("Sous tension - Pneumatique", lbl, k)
 
-    # --- 4. PNEUMATIQUE ET HYDRAULIQUE ---
-    with st.expander("4. PNEUMATIQUE ET HYDRAULIQUE", expanded=True):
-        for lbl, k in [
-            ("Étanchéité : vérifier les circuits pneumatiques et hydrauliques", "pneu_1"),
-            ("Unité de conditionnement d'air (FRL) : huile, filtre et condensats", "pneu_2"),
-            ("Pression : vérifier et adapter selon les données techniques", "pneu_3")
-        ]:
-            if ligne_gamme(lbl, k) == "Anomalie":
-                anomalies_detectees.append(f"[Pneumatique] {lbl}")
+            st.markdown("---")
+            st.markdown("##### 📏 Relevés pneumatiques")
+            p1, p2, p3 = st.columns(3)
+            p_reseau = p1.number_input("Pression réseau (bar)", value=6.5, step=0.1)
+            p_frl = p2.number_input("Pression régulée FRL (bar)", value=6.0, step=0.1)
+            purge_ok = p3.selectbox("Purge des condensats effectuée ?", ["Oui", "Non", "N/A"])
 
-        st.markdown("---")
-        st.markdown("##### 📏 Relevés pneumatiques")
-        p1, p2, p3 = st.columns(3)
-        p_reseau = p1.number_input("Pression réseau (bar)", value=6.5, step=0.1)
-        p_frl = p2.number_input("Pression régulée FRL (bar)", value=6.0, step=0.1)
-        purge_ok = p3.selectbox("Purge des condensats effectuée ?", ["Oui", "Non", "N/A"])
+        with st.expander("A3. ESSAIS DE SÉCURITÉ DYNAMIQUE (Sous tension)", expanded=True):
+            for lbl, k in [
+                ("Tester l'ARU (arrêt d'urgence) et l'interrupteur différentiel (bouton test)", "st_secu_2"),
+                ("Éclairage de secours : contrôler le fonctionnement et la batterie", "st_secu_3")
+            ]:
+                ligne_gamme("Sous tension - Sécurité", lbl, k)
 
-    # --- 5. SÉCURITÉ ET REMPLACEMENT ---
-    with st.expander("5. SÉCURITÉ ET REMPLACEMENT", expanded=True):
-        for lbl, k in [
-            ("Consignation / VAT : mise en sécurité avant intervention électrique", "secu_1"),
-            ("Tester l'ARU (arrêt d'urgence) et l'interrupteur différentiel (bouton test)", "secu_2"),
-            ("Éclairage de secours : contrôler le fonctionnement et la batterie", "secu_3"),
-            ("Protection mécanique : plastron, carters, etc.", "secu_4"),
-            ("Remplacement périodique : changer des composants après X h d'utilisation", "secu_5")
-        ]:
-            if ligne_gamme(lbl, k) == "Anomalie":
-                anomalies_detectees.append(f"[Sécurité] {lbl}")
+    # ==========================================================================
+    # PHASE B : HORS TENSION (APRÈS CONSIGNATION)
+    # ==========================================================================
+    with tab_hors_tension:
+        st.success("🔒 **INSTALLATION CONSIGNÉE HORS TENSION** — Appliquez les 8 Règles d'Or VOLTA (Séparation + Cadenas + VAT = 0 V) avant d'ouvrir l'armoire ou d'intervenir sur les organes.")
 
-        pieces_remp = st.text_input("Composants remplacés (Réf + Qté)", placeholder="Ex: Aucune ou Filtre armoire (x1)")
+        with st.expander("B1. CONSIGNATION & MISE EN SÉCURITÉ ÉLECTRIQUE", expanded=True):
+            for lbl, k in [
+                ("Consignation / VAT : séparation, verrouillage cadenas et vérification d'absence de tension (0 V)", "ht_secu_1"),
+                ("Thermostat d'armoire : vérifier le réglage interne (selon données techniques)", "ht_elec_5")
+            ]:
+                ligne_gamme("Hors tension - Consignation", lbl, k)
+
+        with st.expander("B2. NETTOYAGE (Coffret, Actionneurs, Capteurs)", expanded=True):
+            for lbl, k in [
+                ("Ensemble : nettoyage du coffret électrique et de la machine", "ht_net_1"),
+                ("Actionneurs (moteurs, vérins, distributeurs, etc.)", "ht_net_2"),
+                ("Capteurs : nettoyage et contrôle alignement des têtes et réflecteurs", "ht_net_3")
+            ]:
+                ligne_gamme("Hors tension - Nettoyage", lbl, k)
+
+        with st.expander("B3. MÉCANIQUE ET SERRAGE", expanded=True):
+            for lbl, k in [
+                ("Serrage (vis) : borniers, fixations, cosses (tournevis dynamométrique)", "ht_meca_1"),
+                ("Vérification des bornes de la plaque à bornes MAT (moteur asynchrone)", "ht_meca_2"),
+                ("Transmissions : état/tension courroies, chaînes, accouplements et roulements", "ht_meca_3")
+            ]:
+                ligne_gamme("Hors tension - Mécanique", lbl, k)
+
+            obs_meca = st.text_input("Observations mécaniques / Couple de serrage", placeholder="Ex: Resserrage borniers à 2,5 Nm OK")
+
+        with st.expander("B4. PROTECTIONS MÉCANIQUES & REMPLACEMENT PÉRIODIQUE", expanded=True):
+            for lbl, k in [
+                ("Protection mécanique : remise en place plastron, carters et capots", "ht_secu_4"),
+                ("Remplacement périodique : changer des composants après X h d'utilisation", "ht_secu_5")
+            ]:
+                ligne_gamme("Hors tension - Protection/Remp.", lbl, k)
+
+            pieces_remp = st.text_input("Composants remplacés (Réf + Qté)", placeholder="Ex: Aucune ou Filtre armoire (x1)")
+
+    # ==========================================================================
+    # TABLEAU DE BORD D'AVANCEMENT DE LA GAMME (SOUS & HORS TENSION)
+    # ==========================================================================
+    with st.container(border=True):
+        st.markdown(f"#### 📊 Avancement des contrôles : **{points_completes} / {total_points_gamme}** points vérifiés")
+        st.progress(points_completes / total_points_gamme if total_points_gamme else 0.0)
+
+        if points_non_coches:
+            with st.expander(f"⏳ Voir les {len(points_non_coches)} point(s) restant(s) à cocher (Sous ou Hors tension)", expanded=False):
+                for p_rest in points_non_coches:
+                    st.write(f"- ⬜ {p_rest}")
+
+        if justifs_anomalies_manquantes:
+            st.error(f"⚠️ **Justification manquante pour {len(justifs_anomalies_manquantes)} anomalie(s) cochée(s) :** {', '.join(justifs_anomalies_manquantes)}")
 
     # --- BILAN : ANOMALIES, CORRECTION & STATUT FINAL ---
     with st.container(border=True):
-        st.subheader("📝 Bilan d'intervention, Correction & Remise en service")
+        st.subheader("📝 Étape 3 : Bilan d'intervention, Correction & Remise en service")
 
         if anomalies_detectees:
-            st.warning(f"⚠️ **{len(anomalies_detectees)} anomalie(s) détectée(s) durant le contrôle :** {', '.join(anomalies_detectees)}")
-            st.info("Décrivez ci-dessous l'anomalie constatée puis l'action corrective que vous avez réalisée pour remettre l'équipement en service.")
+            st.warning(f"⚠️ **{len(anomalies_detectees)} anomalie(s) justifiée(s) dans la check-list :**")
+            for a_det in anomalies_detectees:
+                st.write(f"- {a_det}")
 
         col_anom, col_corr = st.columns(2)
         with col_anom:
             anomalies_txt = st.text_area(
-                "1. ANOMALIES CONSTATÉES / PIÈCES À PRÉVOIR",
-                placeholder="Ex: Capteur optique S2 encrassé et désaligné + pression FRL à 4,5 bar au lieu de 6 bar."
+                "1. SYNTHÈSE DES ANOMALIES / PIÈCES À COMMANDER",
+                placeholder="Complétez si besoin avec les références de pièces à prévoir pour la suite."
             )
         with col_corr:
             correction_txt = st.text_area(
-                "2. ACTION CORRECTIVE RÉALISÉE SUR PLACE",
-                placeholder="Ex: Nettoyage et réalignement du capteur S2 + réglage du régulateur FRL à 6,0 bar. Essai fonctionnel OK."
+                "2. ACTION(S) CORRECTIVE(S) RÉALISÉE(S) SUR PLACE",
+                placeholder="Ex: Nettoyage et réalignement du capteur S2 + réglage du régulateur FRL à 6,0 bar. Acquittement défauts HMI et essai fonctionnel OK."
             )
 
         options_etat = [
@@ -898,10 +1044,23 @@ elif menu == "🛠️ Maintenance Préventive (UAA5)":
             index=index_defaut
         )
 
-        if st.button("✅ Clôturer l'intervention et demander la validation finale", type="primary", use_container_width=True):
+        hmi_valide = aucun_defaut_hmi or bool(defauts_hmi_liste.strip())
+        gamme_complete = (len(points_non_coches) == 0) and (len(justifs_anomalies_manquantes) == 0) and hmi_valide
+
+        if not gamme_complete:
+            manques = []
+            if points_non_coches:
+                manques.append(f"{len(points_non_coches)} point(s) de contrôle non coché(s)")
+            if justifs_anomalies_manquantes:
+                manques.append(f"{len(justifs_anomalies_manquantes)} justification(s) d'anomalie manquante(s)")
+            if not hmi_valide:
+                manques.append("relevé des erreurs HMI non complété (listez les erreurs ou cochez 'Aucun défaut')")
+            st.info(f"ℹ️ Pour activer la clôture de l'intervention, complétez : **{', '.join(manques)}**.")
+
+        if st.button("✅ Clôturer l'intervention et demander la validation finale", type="primary", use_container_width=True, disabled=not gamme_complete):
             if not email_eleve or "@" not in email_eleve:
                 st.warning("Veuillez entrer votre adresse e-mail scolaire valide.")
-            elif (anomalies_detectees or "corrigée" in etat_machine_final or "réserve" in etat_machine_final or "Hors service" in etat_machine_final) and not anomalies_txt.strip():
+            elif (anomalies_detectees or "corrigée" in etat_machine_final or "réserve" in etat_machine_final or "Hors service" in etat_machine_final) and not (anomalies_detectees or anomalies_txt.strip()):
                 st.error("Veuillez décrire l'anomalie constatée dans la case 1.")
             elif ("corrigée" in etat_machine_final) and not correction_txt.strip():
                 st.error("Vous avez indiqué que l'anomalie a été corrigée : décrivez obligatoirement l'action corrective effectuée dans la case 2.")
@@ -921,11 +1080,9 @@ elif menu == "🛠️ Maintenance Préventive (UAA5)":
 
                 resume_lmra_final = f"Validée par Prof | {session_lmra.get('Resume_LMRA', '')}" if session_lmra else "Validée"
 
-                liste_anom_pdf = []
-                if anomalies_detectees:
-                    liste_anom_pdf.append("Points non conformes : " + " ; ".join(anomalies_detectees))
+                liste_anom_pdf = list(anomalies_detectees)
                 if anomalies_txt.strip():
-                    liste_anom_pdf.append("Diagnostic : " + anomalies_txt.strip())
+                    liste_anom_pdf.append("Synthèse / Pièces à prévoir : " + anomalies_txt.strip())
                 resume_anomalies = " | ".join(liste_anom_pdf) if liste_anom_pdf else "RAS"
 
                 liste_corr_pdf = []
@@ -934,6 +1091,12 @@ elif menu == "🛠️ Maintenance Préventive (UAA5)":
                 if pieces_remp.strip():
                     liste_corr_pdf.append(f"Pièces remplacées : {pieces_remp.strip()}")
                 resume_corrections = " | ".join(liste_corr_pdf) if liste_corr_pdf else "Aucune (RAS)"
+
+                if aucun_defaut_hmi:
+                    hmi_resume = "Aucun défaut actif ni historique"
+                else:
+                    lignes_hmi = [l.strip().lstrip("-").strip() for l in defauts_hmi_liste.splitlines() if l.strip()]
+                    hmi_resume = " ; ".join(lignes_hmi)
 
                 mesures_pneu_meca = f"Réseau:{p_reseau} bar | FRL:{p_frl} bar | Purge:{purge_ok}"
                 if obs_meca.strip():
@@ -949,7 +1112,7 @@ elif menu == "🛠️ Maintenance Préventive (UAA5)":
                     "Machine": machine,
                     "Type": "Maintenance Préventive",
                     "LMRA": resume_lmra_final,
-                    "Mesures_Elec": f"L1-L2:{u_l1l2}V | L2-L3:{u_l2l3}V | L3-L1:{u_l3l1}V | 24V:{u_24v}V | T°:{t_armoire}°C (Th:{t_thermostat}°C) | HMI:{defauts_hmi}",
+                    "Mesures_Elec": f"L1-L2:{u_l1l2}V | L2-L3:{u_l2l3}V | L3-L1:{u_l3l1}V | 24V:{u_24v}V | T°:{t_armoire}°C (Th:{t_thermostat}°C) | Erreurs HMI : {hmi_resume}",
                     "Mesures_Pneu": mesures_pneu_meca,
                     "Compteur_h": f"{compteur_h} h" if compteur_h else "N/A",
                     "Anomalies": resume_anomalies,
@@ -974,7 +1137,7 @@ elif menu == "🔌 Réalisation & Câblage (À venir)":
     st.info("Ce module intégrera les codes exercices (EX/SA/TP), le câblage et le paramétrage variateur/API.")
 
 # ==============================================================================
-# VUE 5 : VALIDATION PROFESSEUR (CONTRÔLE LMRA + CLÔTURE FINALE OT)
+# VUE 5 : VALIDATION PROFESSEUR (CONTRÔLE LMRA DÉTAILLÉ + CLÔTURE FINALE OT)
 # ==============================================================================
 elif menu == "🔐 Validation Professeur":
     st.header("Espace Professeur — Contrôle LMRA & Validation des rapports GMAO")
@@ -988,6 +1151,43 @@ elif menu == "🔐 Validation Professeur":
             st.rerun()
         bar_r.link_button("📊 Google Sheet", SHEET_URL, use_container_width=True)
 
+        # --- ENCART AIDE-MÉMOIRE SIMPLIFIÉ DES 21 POINTS LMRA (VOLTA) ---
+        with st.expander("📋 Grille de référence LMRA (Les 21 points A, B, C en bref — Aide-mémoire pièges)", expanded=False):
+            g_col1, g_col2, g_col3 = st.columns(3)
+            with g_col1:
+                st.markdown("**A. Connaissances (Attendu : OUI)**")
+                st.markdown("""
+                1. Connaître sa tâche
+                2. Savoir quels **EPI** porter
+                3. Connaître **instructions / TRA / permis**
+                4. Endroit de travail connu
+                5. Connaître **douches, extincteurs, rassemblement, évacuation**
+                """)
+            with g_col2:
+                st.markdown("**B. Conditions sécurité (Attendu : OUI)**")
+                st.markdown("""
+                1. Lieu de travail **rangé**
+                2. **EPI** suffisants / en bon état
+                3. Conditions climatiques adaptées
+                4. **Bons équipements** de travail
+                5. **Outil en bon état** (isolé/non abîmé)
+                6. Lieu suffisamment **éclairé**
+                7. Installation **sécurisée / consignée**
+                8. Zone de travail **délimitée / balisée**
+                """)
+            with g_col3:
+                st.markdown("**C. Risques présents (Attendu : NON)**")
+                st.markdown("""
+                1. Danger de **trébuchement** (câbles/objets au sol)
+                2. Danger de **chute d'objet**
+                3. Danger de **chute en hauteur**
+                4. Risque d'**électrocution** (fil dénudé/coffret ouvert)
+                5. Risque d'**explosion** (ATEX/solvants)
+                6. **Substances dangereuses** (produits/étiquettes)
+                7. Risque de **se faire mal / se cogner**
+                8. Danger pour l'**environnement** (fuites/déchets)
+                """)
+
         # --- ÉTAPE 1 : CONTRÔLE DES LMRA AVANT AUTORISATION UAA5 ---
         st.subheader("🛡️ 1. LMRA en attente de feu vert (Avant démarrage UAA5)")
         lmra_attente = lister_lmra_en_attente(mode_gsheet)
@@ -998,9 +1198,8 @@ elif menu == "🔐 Validation Professeur":
                 p_l, n_l = extraire_identite_email(item["Email_Eleve"])
                 with st.container(border=True):
                     st.markdown(f"### {p_l} {n_l} (`{item['Email_Eleve']}` — {item['Classe']}) • *{item['Cadre']}* • {item['Date_Soumission']}")
-                    st.markdown("**Résumé de l'analyse LMRA soumise :**")
-                    for bloc in item["Resume_LMRA"].split(" | "):
-                        st.write(f"- {bloc}")
+                    st.markdown("**Détail point par point de l'analyse LMRA soumise :**")
+                    afficher_resume_lmra_detaille(item["Resume_LMRA"])
 
                     motif_refus = st.text_input(
                         "Motif en cas de refus / Échec UAA5 (ex: Piège éclairage ou consignation non vu) :",
@@ -1034,10 +1233,13 @@ elif menu == "🔐 Validation Professeur":
                     with c1:
                         st.markdown(f"### {ot['ID_OT']} — {p_val} {n_val} (`{ot['Cadre']}`)")
                         st.write(f"**E-mail :** {ot['Email_Eleve']} ({ot['Classe']}) | **Début :** {ot.get('Date_Debut', '')} | **Fin :** {ot.get('Date_Fin', '')}")
-                        st.write(f"**LMRA VOLTA :** {ot.get('LMRA', 'N/A')}")
-                        st.write(f"**Élec/Thermique :** {ot['Mesures_Elec']}")
+                        st.markdown("**LMRA VOLTA :**")
+                        afficher_resume_lmra_detaille(ot.get("LMRA", "N/A"))
+                        st.write(f"**Élec/Thermique/HMI :** {ot['Mesures_Elec']}")
                         st.write(f"**Pneumatique/Méca :** {ot['Mesures_Pneu']} | **Compteur :** {ot['Compteur_h']}")
-                        st.write(f"**Anomalie(s) détectée(s) :** {ot.get('Anomalies', 'RAS')}")
+                        st.markdown("**Anomalie(s) détectée(s) :**")
+                        for a_line in str(ot.get("Anomalies", "RAS")).split(" | "):
+                            st.write(f"- {a_line}")
                         st.write(f"**Action corrective réalisée :** {ot.get('Correction_Effectuee', 'Aucune')}")
                         st.write(f"**État final déclaré :** {ot.get('Etat_Machine', 'N/A')}")
                     with c2:
