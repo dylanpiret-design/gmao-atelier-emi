@@ -24,6 +24,10 @@ COLONNES_SHEET = [
     "Anomalies", "Correction_Effectuee", "Etat_Machine", "Statut"
 ]
 
+COLONNES_LMRA_PERMIS = [
+    "Date_Demande", "Email_Eleve", "Classe", "Motif_Blocage", "Statut_Permis"
+]
+
 # ==============================================================================
 # UTILITAIRES : EXTRACTION NOM/PRÉNOM & NETTOYAGE PDF
 # ==============================================================================
@@ -196,18 +200,37 @@ def generer_pdf_ot(ot):
 
 
 # ==============================================================================
-# CONNEXION GOOGLE SHEETS (LECTURE/ÉCRITURE EXACTE SUR COLONNES A:P)
+# CONNEXION GOOGLE SHEETS (OT + FEUX VERTS LMRA À DISTANCE)
 # ==============================================================================
-def get_gsheet():
+def get_gspread_client():
     import gspread
     from google.oauth2.service_account import Credentials
     scopes = ["https://www.googleapis.com/auth/spreadsheets"]
     creds = Credentials.from_service_account_info(st.secrets["gsheets"], scopes=scopes)
-    client = gspread.authorize(creds)
+    return gspread.authorize(creds)
+
+
+def get_gsheet():
+    client = get_gspread_client()
     sheet = client.open_by_key(SPREADSHEET_ID).sheet1
     if sheet.row_values(1) != COLONNES_SHEET:
         sheet.update("A1:P1", [COLONNES_SHEET])
     return sheet
+
+
+def get_lmra_sheet():
+    """Récupère ou crée automatiquement l'onglet des autorisations LMRA à distance."""
+    import gspread
+    client = get_gspread_client()
+    spreadsheet = client.open_by_key(SPREADSHEET_ID)
+    try:
+        ws = spreadsheet.worksheet("Feux_Verts_LMRA")
+    except gspread.WorksheetNotFound:
+        ws = spreadsheet.add_worksheet(title="Feux_Verts_LMRA", rows=200, cols=5)
+        ws.update("A1:E1", [COLONNES_LMRA_PERMIS])
+    if ws.row_values(1) != COLONNES_LMRA_PERMIS:
+        ws.update("A1:E1", [COLONNES_LMRA_PERMIS])
+    return ws
 
 
 def charger_donnees():
@@ -256,6 +279,110 @@ def valider_ot_gsheet(id_ot, connecte_gsheet):
         for ot in st.session_state.ordres_travail:
             if ot["ID_OT"] == id_ot:
                 ot["Statut"] = "🟢 Validé par Prof"
+
+
+# --- GESTION DES FEUX VERTS LMRA À DISTANCE ---
+def demander_feu_vert_lmra(email_eleve, classe, motif, connecte_gsheet):
+    """Enregistre une demande de déblocage LMRA pour le professeur."""
+    email_clean = email_eleve.strip().lower()
+    if connecte_gsheet:
+        ws = get_lmra_sheet()
+        all_rows = ws.get_all_values()
+        # Évite les doublons si une demande est déjà en cours ou accordée pour cet élève
+        for row in all_rows[1:]:
+            if len(row) >= 5 and row[1].strip().lower() == email_clean and row[4] in ["⏳ En attente", "🟢 Accordé"]:
+                return
+        next_row = len(all_rows) + 1
+        ws.update(f"A{next_row}:E{next_row}", [[
+            datetime.now().strftime("%Y-%m-%d %H:%M"),
+            email_clean,
+            classe,
+            motif,
+            "⏳ En attente"
+        ]])
+    else:
+        if "demandes_lmra" not in st.session_state:
+            st.session_state.demandes_lmra = []
+        st.session_state.demandes_lmra.append({
+            "Date_Demande": datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "Email_Eleve": email_clean,
+            "Classe": classe,
+            "Motif_Blocage": motif,
+            "Statut_Permis": "⏳ En attente"
+        })
+
+
+def verifier_statut_feu_vert(email_eleve, connecte_gsheet):
+    """Vérifie si le professeur a accordé le feu vert LMRA à cet élève."""
+    if not email_eleve or "@" not in email_eleve:
+        return None
+    email_clean = email_eleve.strip().lower()
+    if connecte_gsheet:
+        try:
+            ws = get_lmra_sheet()
+            all_rows = ws.get_all_values()
+            for row in reversed(all_rows[1:]):
+                if len(row) >= 5 and row[1].strip().lower() == email_clean:
+                    if row[4] in ["⏳ En attente", "🟢 Accordé"]:
+                        return row[4]
+        except Exception:
+            return None
+    else:
+        for d in reversed(st.session_state.get("demandes_lmra", [])):
+            if d["Email_Eleve"] == email_clean and d["Statut_Permis"] in ["⏳ En attente", "🟢 Accordé"]:
+                return d["Statut_Permis"]
+    return None
+
+
+def lister_demandes_lmra(connecte_gsheet):
+    """Retourne les demandes de feu vert LMRA en attente."""
+    if connecte_gsheet:
+        try:
+            ws = get_lmra_sheet()
+            all_rows = ws.get_all_values()
+            demandes = []
+            for idx, row in enumerate(all_rows[1:], start=2):
+                if len(row) >= 5 and row[4] == "⏳ En attente":
+                    demandes.append({
+                        "row_idx": idx,
+                        "Date_Demande": row[0],
+                        "Email_Eleve": row[1],
+                        "Classe": row[2],
+                        "Motif_Blocage": row[3]
+                    })
+            return demandes
+        except Exception:
+            return []
+    return [d for d in st.session_state.get("demandes_lmra", []) if d["Statut_Permis"] == "⏳ En attente"]
+
+
+def accorder_feu_vert_lmra(row_idx, email_eleve, connecte_gsheet):
+    """Accorde le feu vert LMRA à distance."""
+    if connecte_gsheet:
+        ws = get_lmra_sheet()
+        ws.update_cell(row_idx, 5, "🟢 Accordé")
+    else:
+        for d in st.session_state.get("demandes_lmra", []):
+            if d["Email_Eleve"] == email_eleve and d["Statut_Permis"] == "⏳ En attente":
+                d["Statut_Permis"] = "🟢 Accordé"
+
+
+def consommer_feu_vert_lmra(email_eleve, connecte_gsheet):
+    """Clôture l'autorisation LMRA une fois le rapport enregistré."""
+    email_clean = email_eleve.strip().lower()
+    if connecte_gsheet:
+        try:
+            ws = get_lmra_sheet()
+            all_rows = ws.get_all_values()
+            for idx, row in enumerate(all_rows[1:], start=2):
+                if len(row) >= 5 and row[1].strip().lower() == email_clean and row[4] in ["⏳ En attente", "🟢 Accordé"]:
+                    ws.update_cell(idx, 5, "✔️ Utilisé")
+        except Exception:
+            pass
+    else:
+        for d in st.session_state.get("demandes_lmra", []):
+            if d["Email_Eleve"] == email_clean and d["Statut_Permis"] in ["⏳ En attente", "🟢 Accordé"]:
+                d["Statut_Permis"] = "✔️ Utilisé"
 
 
 ordres_travail, mode_gsheet = charger_donnees()
@@ -444,7 +571,6 @@ elif menu == "🛠️ Maintenance Préventive (UAA5)":
                 label_visibility="collapsed",
                 key=key
             )
-            # Si l'élève détecte un problème (NON), on le mémorise pour le dossier
             if rep == "NON":
                 st.session_state.pieges_lmra[key] = label
             return rep
@@ -560,16 +686,33 @@ elif menu == "🛠️ Maintenance Préventive (UAA5)":
 
         lmra_complete = a_valide and b_valide and corrections_pieges_ok and c_valide
 
-        # --- FEU VERT PROFESSEUR (SI PIÈGE NON CORRIGEABLE PAR L'ÉLÈVE) ---
-        feu_vert_prof = False
-        if not lmra_complete:
-            with st.expander("🔑 Feu vert Professeur (Déblocage PIN si condition bloquante)"):
-                pin_lmra = st.text_input("Code PIN Mr Piret pour autoriser le démarrage", type="password", key="pin_lmra_override")
-                if pin_lmra == CODE_PIN_PROF:
-                    feu_vert_prof = True
-                    st.success("Feu vert professeur accordé.")
-                elif pin_lmra:
-                    st.error("Code PIN incorrect.")
+        # --- FEU VERT PROFESSEUR À DISTANCE (SANS PIN SUR LE PC ÉLÈVE) ---
+        statut_permis_distance = verifier_statut_feu_vert(email_eleve, mode_gsheet)
+        feu_vert_prof = (statut_permis_distance == "🟢 Accordé")
+
+        if not lmra_complete and not feu_vert_prof:
+            with st.expander("🙋 Besoin du feu vert de Mr Piret ? (Condition bloquante sur le poste)"):
+                st.caption("Si une condition ne peut pas être résolue seul, envoyez une demande de permis de travail à Mr Piret (aucun code à taper sur votre poste).")
+                motif_demande = st.text_input(
+                    "Précisez le problème constaté :",
+                    placeholder="Ex: Armoire consignée / Manque EPI spécifique / Éclairage atelier hors service"
+                )
+                col_dem1, col_dem2 = st.columns(2)
+                with col_dem1:
+                    if st.button("📨 Envoyer la demande à Mr Piret", use_container_width=True):
+                        if not email_eleve or "@" not in email_eleve:
+                            st.warning("Renseignez d'abord votre adresse e-mail en haut de la fiche.")
+                        elif not motif_demande.strip():
+                            st.warning("Indiquez le motif de votre demande.")
+                        else:
+                            demander_feu_vert_lmra(email_eleve, classe, motif_demande.strip(), mode_gsheet)
+                            st.rerun()
+                with col_dem2:
+                    if st.button("🔄 Vérifier l'autorisation professeur", use_container_width=True):
+                        st.rerun()
+
+                if statut_permis_distance == "⏳ En attente":
+                    st.info("⏳ **Demande transmise à Mr Piret.** Attendez son accord oral puis cliquez sur « Vérifier l'autorisation professeur ».")
 
     # ==========================================================================
     # VERROU DE SÉCURITÉ : ACCÈS À LA GAMME PRÉVENTIVE UNIQUEMENT SI LMRA OK
@@ -578,7 +721,10 @@ elif menu == "🛠️ Maintenance Préventive (UAA5)":
         st.error("🛑 **INTERVENTION BLOQUÉE (LMRA VOLTA INCOMPLÈTE)** : Répondez à toutes les questions A, B et C. Si vous avez détecté une anomalie (NON), corrigez-la sur le poste, notez l'action réalisée et réévaluez le point à « OUI ».")
         st.stop()
 
-    st.success("✅ **LMRA VOLTA VALIDÉE** — Vous êtes autorisé à démarrer la gamme de maintenance préventive.")
+    if feu_vert_prof and not lmra_complete:
+        st.success("✅ **FEU VERT PROFESSEUR ACCORDÉ À DISTANCE** — Vous êtes autorisé à démarrer la gamme de maintenance préventive.")
+    else:
+        st.success("✅ **LMRA VOLTA VALIDÉE** — Vous êtes autorisé à démarrer la gamme de maintenance préventive.")
 
     def ligne_gamme(label, key):
         c_lbl, c_btn = st.columns([3, 2])
@@ -726,8 +872,8 @@ elif menu == "🛠️ Maintenance Préventive (UAA5)":
                 maintenant = datetime.now()
                 dt_debut_complet = datetime.combine(maintenant.date(), heure_debut_saisie)
 
-                # Synthèse LMRA complète (incluant pièges détectés/corrigés & risques C)
-                morceaux_lmra = ["Validée" if lmra_complete else "Feu vert Prof (PIN)"]
+                # Synthèse LMRA complète
+                morceaux_lmra = ["Validée" if lmra_complete else "Feu vert Professeur (Autorisation à distance)"]
                 if resume_pieges_corr:
                     morceaux_lmra.append("Condition(s) corrigée(s) : " + " ; ".join(resume_pieges_corr))
                 if risques_presents:
@@ -776,6 +922,7 @@ elif menu == "🛠️ Maintenance Préventive (UAA5)":
                     "Statut": "⏳ En attente validation prof"
                 }
                 enregistrer_ot(nouvel_ot, mode_gsheet)
+                consommer_feu_vert_lmra(email_eleve, mode_gsheet)
                 st.session_state.heure_debut_ot = datetime.now().time().replace(second=0, microsecond=0)
                 st.session_state.pieges_lmra = {}
                 st.success(f"Rapport **{nouvel_id}** enregistré ({etat_machine_final}) ! Appelez Mr Piret pour validation.")
@@ -792,17 +939,42 @@ elif menu == "🔌 Réalisation & Câblage (À venir)":
     st.info("Ce module intégrera les codes exercices (EX/SA/TP), le câblage et le paramétrage variateur/API.")
 
 # ==============================================================================
-# VUE 5 : VALIDATION PROFESSEUR (AVEC ACCÈS DIRECT AU GOOGLE SHEET)
+# VUE 5 : VALIDATION PROFESSEUR (FEUX VERTS LMRA + VALIDATION OT)
 # ==============================================================================
 elif menu == "🔐 Validation Professeur":
-    st.header("Espace Professeur — Validation des rapports GMAO")
+    st.header("Espace Professeur — Permis LMRA & Validation des rapports GMAO")
     pin = st.text_input("Code PIN Professeur", type="password")
 
     if pin == CODE_PIN_PROF:
-        bar_l, bar_r = st.columns([4, 1])
+        bar_l, bar_m, bar_r = st.columns([3, 1, 1])
         bar_l.success("Session professeur déverrouillée.")
-        bar_r.link_button("📊 Ouvrir Google Sheet", SHEET_URL, use_container_width=True)
+        if bar_m.button("🔄 Actualiser", key="refresh_prof", use_container_width=True):
+            st.rerun()
+        bar_r.link_button("📊 Google Sheet", SHEET_URL, use_container_width=True)
 
+        # --- SECTION 1 : DEMANDES DE FEU VERT LMRA EN ATTENTE ---
+        st.subheader("🔑 Demandes de Feu Vert LMRA (Permis de travail à distance)")
+        demandes_lmra = lister_demandes_lmra(mode_gsheet)
+        if not demandes_lmra:
+            st.info("Aucune demande de déblocage LMRA en attente.")
+        else:
+            for idx_d, dem in enumerate(demandes_lmra):
+                p_dem, n_dem = extraire_identite_email(dem["Email_Eleve"])
+                with st.container(border=True):
+                    cd1, cd2 = st.columns([4, 1])
+                    with cd1:
+                        st.markdown(f"**{p_dem} {n_dem}** (`{dem['Email_Eleve']}` — {dem['Classe']}) • *{dem['Date_Demande']}*")
+                        st.warning(f"**Motif :** {dem['Motif_Blocage']}")
+                    with cd2:
+                        if st.button("🟢 Accorder Feu Vert", key=f"fv_{idx_d}_{dem['Email_Eleve']}", type="primary", use_container_width=True):
+                            accorder_feu_vert_lmra(dem.get("row_idx"), dem["Email_Eleve"], mode_gsheet)
+                            st.toast(f"Feu vert LMRA accordé à {p_dem} {n_dem} !")
+                            st.rerun()
+
+        st.divider()
+
+        # --- SECTION 2 : RAPPORTS D'INTERVENTION EN ATTENTE DE CLÔTURE ---
+        st.subheader("📋 Rapports GMAO en attente de validation")
         en_attente = [ot for ot in ordres_travail if "attente" in str(ot.get("Statut", ""))]
 
         if not en_attente:
