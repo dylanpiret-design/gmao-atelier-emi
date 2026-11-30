@@ -24,10 +24,6 @@ COLONNES_SHEET = [
     "Anomalies", "Correction_Effectuee", "Etat_Machine", "Statut"
 ]
 
-COLONNES_LMRA_PERMIS = [
-    "Date_Demande", "Email_Eleve", "Classe", "Motif_Blocage", "Statut_Permis"
-]
-
 # ==============================================================================
 # UTILITAIRES : EXTRACTION NOM/PRÉNOM & NETTOYAGE PDF
 # ==============================================================================
@@ -200,37 +196,18 @@ def generer_pdf_ot(ot):
 
 
 # ==============================================================================
-# CONNEXION GOOGLE SHEETS (OT + FEUX VERTS LMRA À DISTANCE)
+# CONNEXION GOOGLE SHEETS (LECTURE/ÉCRITURE EXACTE SUR COLONNES A:P)
 # ==============================================================================
-def get_gspread_client():
+def get_gsheet():
     import gspread
     from google.oauth2.service_account import Credentials
     scopes = ["https://www.googleapis.com/auth/spreadsheets"]
     creds = Credentials.from_service_account_info(st.secrets["gsheets"], scopes=scopes)
-    return gspread.authorize(creds)
-
-
-def get_gsheet():
-    client = get_gspread_client()
+    client = gspread.authorize(creds)
     sheet = client.open_by_key(SPREADSHEET_ID).sheet1
     if sheet.row_values(1) != COLONNES_SHEET:
         sheet.update("A1:P1", [COLONNES_SHEET])
     return sheet
-
-
-def get_lmra_sheet():
-    """Récupère ou crée automatiquement l'onglet des autorisations LMRA à distance."""
-    import gspread
-    client = get_gspread_client()
-    spreadsheet = client.open_by_key(SPREADSHEET_ID)
-    try:
-        ws = spreadsheet.worksheet("Feux_Verts_LMRA")
-    except gspread.WorksheetNotFound:
-        ws = spreadsheet.add_worksheet(title="Feux_Verts_LMRA", rows=200, cols=5)
-        ws.update("A1:E1", [COLONNES_LMRA_PERMIS])
-    if ws.row_values(1) != COLONNES_LMRA_PERMIS:
-        ws.update("A1:E1", [COLONNES_LMRA_PERMIS])
-    return ws
 
 
 def charger_donnees():
@@ -279,110 +256,6 @@ def valider_ot_gsheet(id_ot, connecte_gsheet):
         for ot in st.session_state.ordres_travail:
             if ot["ID_OT"] == id_ot:
                 ot["Statut"] = "🟢 Validé par Prof"
-
-
-# --- GESTION DES FEUX VERTS LMRA À DISTANCE ---
-def demander_feu_vert_lmra(email_eleve, classe, motif, connecte_gsheet):
-    """Enregistre une demande de déblocage LMRA pour le professeur."""
-    email_clean = email_eleve.strip().lower()
-    if connecte_gsheet:
-        ws = get_lmra_sheet()
-        all_rows = ws.get_all_values()
-        # Évite les doublons si une demande est déjà en cours ou accordée pour cet élève
-        for row in all_rows[1:]:
-            if len(row) >= 5 and row[1].strip().lower() == email_clean and row[4] in ["⏳ En attente", "🟢 Accordé"]:
-                return
-        next_row = len(all_rows) + 1
-        ws.update(f"A{next_row}:E{next_row}", [[
-            datetime.now().strftime("%Y-%m-%d %H:%M"),
-            email_clean,
-            classe,
-            motif,
-            "⏳ En attente"
-        ]])
-    else:
-        if "demandes_lmra" not in st.session_state:
-            st.session_state.demandes_lmra = []
-        st.session_state.demandes_lmra.append({
-            "Date_Demande": datetime.now().strftime("%Y-%m-%d %H:%M"),
-            "Email_Eleve": email_clean,
-            "Classe": classe,
-            "Motif_Blocage": motif,
-            "Statut_Permis": "⏳ En attente"
-        })
-
-
-def verifier_statut_feu_vert(email_eleve, connecte_gsheet):
-    """Vérifie si le professeur a accordé le feu vert LMRA à cet élève."""
-    if not email_eleve or "@" not in email_eleve:
-        return None
-    email_clean = email_eleve.strip().lower()
-    if connecte_gsheet:
-        try:
-            ws = get_lmra_sheet()
-            all_rows = ws.get_all_values()
-            for row in reversed(all_rows[1:]):
-                if len(row) >= 5 and row[1].strip().lower() == email_clean:
-                    if row[4] in ["⏳ En attente", "🟢 Accordé"]:
-                        return row[4]
-        except Exception:
-            return None
-    else:
-        for d in reversed(st.session_state.get("demandes_lmra", [])):
-            if d["Email_Eleve"] == email_clean and d["Statut_Permis"] in ["⏳ En attente", "🟢 Accordé"]:
-                return d["Statut_Permis"]
-    return None
-
-
-def lister_demandes_lmra(connecte_gsheet):
-    """Retourne les demandes de feu vert LMRA en attente."""
-    if connecte_gsheet:
-        try:
-            ws = get_lmra_sheet()
-            all_rows = ws.get_all_values()
-            demandes = []
-            for idx, row in enumerate(all_rows[1:], start=2):
-                if len(row) >= 5 and row[4] == "⏳ En attente":
-                    demandes.append({
-                        "row_idx": idx,
-                        "Date_Demande": row[0],
-                        "Email_Eleve": row[1],
-                        "Classe": row[2],
-                        "Motif_Blocage": row[3]
-                    })
-            return demandes
-        except Exception:
-            return []
-    return [d for d in st.session_state.get("demandes_lmra", []) if d["Statut_Permis"] == "⏳ En attente"]
-
-
-def accorder_feu_vert_lmra(row_idx, email_eleve, connecte_gsheet):
-    """Accorde le feu vert LMRA à distance."""
-    if connecte_gsheet:
-        ws = get_lmra_sheet()
-        ws.update_cell(row_idx, 5, "🟢 Accordé")
-    else:
-        for d in st.session_state.get("demandes_lmra", []):
-            if d["Email_Eleve"] == email_eleve and d["Statut_Permis"] == "⏳ En attente":
-                d["Statut_Permis"] = "🟢 Accordé"
-
-
-def consommer_feu_vert_lmra(email_eleve, connecte_gsheet):
-    """Clôture l'autorisation LMRA une fois le rapport enregistré."""
-    email_clean = email_eleve.strip().lower()
-    if connecte_gsheet:
-        try:
-            ws = get_lmra_sheet()
-            all_rows = ws.get_all_values()
-            for idx, row in enumerate(all_rows[1:], start=2):
-                if len(row) >= 5 and row[1].strip().lower() == email_clean and row[4] in ["⏳ En attente", "🟢 Accordé"]:
-                    ws.update_cell(idx, 5, "✔️ Utilisé")
-        except Exception:
-            pass
-    else:
-        for d in st.session_state.get("demandes_lmra", []):
-            if d["Email_Eleve"] == email_clean and d["Statut_Permis"] in ["⏳ En attente", "🟢 Accordé"]:
-                d["Statut_Permis"] = "✔️ Utilisé"
 
 
 ordres_travail, mode_gsheet = charger_donnees()
@@ -532,8 +405,6 @@ elif menu == "🛠️ Maintenance Préventive (UAA5)":
 
     if "heure_debut_ot" not in st.session_state:
         st.session_state.heure_debut_ot = datetime.now().time().replace(second=0, microsecond=0)
-    if "pieges_lmra" not in st.session_state:
-        st.session_state.pieges_lmra = {}
 
     # --- EN-TÊTE IDENTIFICATION ---
     with st.container(border=True):
@@ -554,13 +425,17 @@ elif menu == "🛠️ Maintenance Préventive (UAA5)":
         heure_debut_saisie = col_f.time_input("Heure de début", value=st.session_state.heure_debut_ot)
 
     # ==========================================================================
-    # ÉTAPE PRÉALABLE OBLIGATOIRE : LMRA (MODÈLE VOLTA AVEC DÉTECTION DE PIÈGES)
+    # ÉTAPE PRÉALABLE OBLIGATOIRE : LMRA (MODÈLE VOLTA AVEC JUSTIFICATIONS)
     # ==========================================================================
     with st.container(border=True):
         st.subheader("🛡️ LMRA — Analyse des Risques de Dernière Minute (VOLTA)")
-        st.caption("Inspectez votre environnement de travail et répondez honnêtement à chaque point. Si une condition n'est pas remplie (NON), corrigez-la puis réévaluez-la à OUI.")
+        st.caption("Répondez à tous les points A, B et C. Si vous cochez « NON » dans A ou B (condition non remplie) ou « OUI » dans C (risque présent), justifiez obligatoirement l'anomalie ou la mesure prise.")
 
-        def question_lmra_ab(label, key):
+        justifications_lmra_a = []
+        justifications_lmra_b = []
+        justifications_lmra_c = []
+
+        def question_lmra_avec_justif(label, key, valeur_qui_declenche, liste_justif):
             c_q, c_r = st.columns([3.5, 1.5])
             c_q.markdown(label)
             rep = c_r.radio(
@@ -571,16 +446,25 @@ elif menu == "🛠️ Maintenance Préventive (UAA5)":
                 label_visibility="collapsed",
                 key=key
             )
-            if rep == "NON":
-                st.session_state.pieges_lmra[key] = label
-            return rep
+            if rep is None:
+                return False
+            if rep == valeur_qui_declenche:
+                justif = st.text_input(
+                    f"⚠️ Justification obligatoire ({rep}) — « {label.replace(' ?', '')} » :",
+                    placeholder="Expliquez la situation constatée ou la mesure de sécurité appliquée...",
+                    key=f"justif_{key}"
+                )
+                if not justif.strip():
+                    return False
+                liste_justif.append(f"{label.replace(' ?', '')} [{rep}] : {justif.strip()}")
+            return True
 
         col_lmra_a, col_lmra_b = st.columns(2)
 
-        # --- GROUPE A : CONNAISSANCES / INFORMATIONS ---
+        # --- GROUPE A : CONNAISSANCES / INFORMATIONS (Attendu : OUI, sinon justifier NON) ---
         with col_lmra_a:
             st.markdown("#### A. Connaissances / Informations")
-            st.caption("Étape 1 : De quelles connaissances et informations ai-je besoin pour réaliser la mission en toute sécurité ?")
+            st.caption("Attendu : OUI. Si vous laissez NON, justifiez ci-dessous.")
             questions_a = [
                 ("Je connais ma tâche ?", "lmra_a1"),
                 ("Je sais quels EPI je dois porter ?", "lmra_a2"),
@@ -588,13 +472,15 @@ elif menu == "🛠️ Maintenance Préventive (UAA5)":
                 ("Connaît-on l'endroit où je travaille ?", "lmra_a4"),
                 ("Je sais où se trouvent les douches d'urgence, les extincteurs, les lieux de rassemblement et le chemin d'évacuation ?", "lmra_a5")
             ]
-            reponses_a = [question_lmra_ab(q, k) for q, k in questions_a]
-            a_valide = all(r == "OUI" for r in reponses_a)
+            a_valide = all(
+                question_lmra_avec_justif(q, k, "NON", justifications_lmra_a)
+                for q, k in questions_a
+            )
 
-        # --- GROUPE B : CONDITIONS POUR UN TRAVAIL EN TOUTE SÉCURITÉ ---
+        # --- GROUPE B : CONDITIONS DE SÉCURITÉ (Attendu : OUI, sinon justifier NON) ---
         with col_lmra_b:
             st.markdown("#### B. Conditions pour un travail en toute sécurité")
-            st.caption("Étape 1 : Définissez les conditions nécessaires pour réaliser la tâche en toute sécurité.")
+            st.caption("Attendu : OUI. Si vous laissez NON (piège constaté), justifiez ci-dessous.")
             questions_b = [
                 ("Mon lieu de travail est-il rangé ?", "lmra_b1"),
                 ("Mes EPI offrent-ils une protection suffisante ?", "lmra_b2"),
@@ -605,39 +491,15 @@ elif menu == "🛠️ Maintenance Préventive (UAA5)":
                 ("La partie de l'installation est-elle sécurisée ?", "lmra_b7"),
                 ("Ma zone de travail est-elle délimitée ?", "lmra_b8")
             ]
-            reponses_b = [question_lmra_ab(q, k) for q, k in questions_b]
-            b_valide = all(r == "OUI" for r in reponses_b)
-
-        # --- BOUCLE ÉTAPE 2 VOLTA : CORRECTION DES PIÈGES DÉTECTÉS ---
-        corrections_pieges_ok = True
-        resume_pieges_corr = []
-
-        if st.session_state.pieges_lmra:
-            st.markdown("---")
-            st.warning("⚠️ **Étape 2 (VOLTA) — Condition(s) non conforme(s) / Piège(s) détecté(s) :** Apportez les corrections nécessaires sur le poste, notez l'action réalisée ci-dessous, puis **réévaluez le point à « OUI »**.")
-            for k_piege, lbl_piege in list(st.session_state.pieges_lmra.items()):
-                col_p1, col_p2 = st.columns([5, 1])
-                with col_p1:
-                    txt_corr = st.text_input(
-                        f"Action corrective réalisée pour : « {lbl_piege} »",
-                        placeholder="Ex: J'ai rallumé l'éclairage de l'atelier / J'ai balisé la zone / J'ai mis mes EPI.",
-                        key=f"corr_{k_piege}"
-                    )
-                with col_p2:
-                    st.markdown("<br>", unsafe_allow_html=True)
-                    if st.button("↩️ Annuler", key=f"del_{k_piege}", help="Supprimer si erreur de clic"):
-                        del st.session_state.pieges_lmra[k_piege]
-                        st.rerun()
-
-                if not txt_corr.strip():
-                    corrections_pieges_ok = False
-                else:
-                    resume_pieges_corr.append(f"{lbl_piege.replace(' ?', '')} -> Corrigé : {txt_corr.strip()}")
+            b_valide = all(
+                question_lmra_avec_justif(q, k, "NON", justifications_lmra_b)
+                for q, k in questions_b
+            )
 
         st.markdown("---")
-        # --- GROUPE C : RISQUES ---
+        # --- GROUPE C : RISQUES PRÉSENTS (Attendu : NON, sinon justifier OUI) ---
         st.markdown("#### C. Risques présents pendant les travaux")
-        st.caption("Étape 1 : Quels risques sont (restent) présents pendant les travaux ?")
+        st.caption("Attendu : NON. Si vous cochez OUI (risque présent), justifiez la mesure prise pour le supprimer ou le limiter.")
         questions_c = [
             ("Existe-t-il un danger de trébuchement ?", "lmra_c1"),
             ("Y a-t-il un danger de chute d'objet ?", "lmra_c2"),
@@ -650,81 +512,24 @@ elif menu == "🛠️ Maintenance Préventive (UAA5)":
         ]
 
         col_c1, col_c2 = st.columns(2)
-        risques_presents = []
-        reponses_c = []
+        resultats_c = []
         for idx, (q, k) in enumerate(questions_c):
             target_col = col_c1 if idx < 4 else col_c2
             with target_col:
-                c_q, c_r = st.columns([3.5, 1.5])
-                c_q.markdown(q)
-                rep_c = c_r.radio(
-                    q,
-                    ["OUI", "NON"],
-                    index=None,
-                    horizontal=True,
-                    label_visibility="collapsed",
-                    key=k
-                )
-                reponses_c.append(rep_c)
-                if rep_c == "OUI":
-                    risques_presents.append(q.replace(" ?", ""))
+                ok_item = question_lmra_avec_justif(q, k, "OUI", justifications_lmra_c)
+                resultats_c.append(ok_item)
+        c_valide = all(resultats_c)
 
-        c_tous_repondus = all(r in ["OUI", "NON"] for r in reponses_c)
-        mesures_lmra_c = ""
-        c_valide = c_tous_repondus
-
-        if risques_presents:
-            st.warning(f"⚠️ **Étape 2 (Groupe C) — Risque(s) identifié(s) :** {', '.join(risques_presents)}")
-            mesures_lmra_c = st.text_input(
-                "Déterminez et appliquez les mesures adaptées pour supprimer ou limiter ces risques :",
-                placeholder="Ex: Consignation électrique + VAT effectuée, balisage de la zone et rangement des câbles au sol."
-            )
-            risques_maitrises = st.checkbox(
-                "Je confirme que les mesures nécessaires sont prises et que tous les risques repris en C disparaissent ou sont suffisamment évités."
-            )
-            c_valide = c_tous_repondus and bool(mesures_lmra_c.strip()) and risques_maitrises
-
-        lmra_complete = a_valide and b_valide and corrections_pieges_ok and c_valide
-
-        # --- FEU VERT PROFESSEUR À DISTANCE (SANS PIN SUR LE PC ÉLÈVE) ---
-        statut_permis_distance = verifier_statut_feu_vert(email_eleve, mode_gsheet)
-        feu_vert_prof = (statut_permis_distance == "🟢 Accordé")
-
-        if not lmra_complete and not feu_vert_prof:
-            with st.expander("🙋 Besoin du feu vert de Mr Piret ? (Condition bloquante sur le poste)"):
-                st.caption("Si une condition ne peut pas être résolue seul, envoyez une demande de permis de travail à Mr Piret (aucun code à taper sur votre poste).")
-                motif_demande = st.text_input(
-                    "Précisez le problème constaté :",
-                    placeholder="Ex: Armoire consignée / Manque EPI spécifique / Éclairage atelier hors service"
-                )
-                col_dem1, col_dem2 = st.columns(2)
-                with col_dem1:
-                    if st.button("📨 Envoyer la demande à Mr Piret", use_container_width=True):
-                        if not email_eleve or "@" not in email_eleve:
-                            st.warning("Renseignez d'abord votre adresse e-mail en haut de la fiche.")
-                        elif not motif_demande.strip():
-                            st.warning("Indiquez le motif de votre demande.")
-                        else:
-                            demander_feu_vert_lmra(email_eleve, classe, motif_demande.strip(), mode_gsheet)
-                            st.rerun()
-                with col_dem2:
-                    if st.button("🔄 Vérifier l'autorisation professeur", use_container_width=True):
-                        st.rerun()
-
-                if statut_permis_distance == "⏳ En attente":
-                    st.info("⏳ **Demande transmise à Mr Piret.** Attendez son accord oral puis cliquez sur « Vérifier l'autorisation professeur ».")
+        lmra_complete = a_valide and b_valide and c_valide
 
     # ==========================================================================
     # VERROU DE SÉCURITÉ : ACCÈS À LA GAMME PRÉVENTIVE UNIQUEMENT SI LMRA OK
     # ==========================================================================
-    if not (lmra_complete or feu_vert_prof):
-        st.error("🛑 **INTERVENTION BLOQUÉE (LMRA VOLTA INCOMPLÈTE)** : Répondez à toutes les questions A, B et C. Si vous avez détecté une anomalie (NON), corrigez-la sur le poste, notez l'action réalisée et réévaluez le point à « OUI ».")
+    if not lmra_complete:
+        st.error("🛑 **INTERVENTION BLOQUÉE (LMRA VOLTA INCOMPLÈTE)** : Répondez à toutes les questions A, B et C et complétez les justifications demandées pour déverrouiller la gamme de maintenance préventive.")
         st.stop()
 
-    if feu_vert_prof and not lmra_complete:
-        st.success("✅ **FEU VERT PROFESSEUR ACCORDÉ À DISTANCE** — Vous êtes autorisé à démarrer la gamme de maintenance préventive.")
-    else:
-        st.success("✅ **LMRA VOLTA VALIDÉE** — Vous êtes autorisé à démarrer la gamme de maintenance préventive.")
+    st.success("✅ **LMRA VOLTA COMPLÉTÉE** — Vous êtes autorisé à démarrer la gamme de maintenance préventive.")
 
     def ligne_gamme(label, key):
         c_lbl, c_btn = st.columns([3, 2])
@@ -872,14 +677,23 @@ elif menu == "🛠️ Maintenance Préventive (UAA5)":
                 maintenant = datetime.now()
                 dt_debut_complet = datetime.combine(maintenant.date(), heure_debut_saisie)
 
-                # Synthèse LMRA complète
-                morceaux_lmra = ["Validée" if lmra_complete else "Feu vert Professeur (Autorisation à distance)"]
-                if resume_pieges_corr:
-                    morceaux_lmra.append("Condition(s) corrigée(s) : " + " ; ".join(resume_pieges_corr))
-                if risques_presents:
-                    morceaux_lmra.append(f"Risques C : {', '.join(risques_presents)} -> Mesures : {mesures_lmra_c.strip()}")
+                # Synthèse LMRA complète avec toutes les justifications A, B et C
+                morceaux_lmra = []
+                if justifications_lmra_a:
+                    morceaux_lmra.append("Groupe A (NON justifié) -> " + " ; ".join(justifications_lmra_a))
                 else:
-                    morceaux_lmra.append("Risques C : Aucun")
+                    morceaux_lmra.append("Groupe A : OK (Tous OUI)")
+
+                if justifications_lmra_b:
+                    morceaux_lmra.append("Groupe B (NON justifié) -> " + " ; ".join(justifications_lmra_b))
+                else:
+                    morceaux_lmra.append("Groupe B : OK (Tous OUI)")
+
+                if justifications_lmra_c:
+                    morceaux_lmra.append("Groupe C (Risques OUI justifiés) -> " + " ; ".join(justifications_lmra_c))
+                else:
+                    morceaux_lmra.append("Groupe C : OK (Tous NON)")
+
                 resume_lmra = " | ".join(morceaux_lmra)
 
                 # Regroupement complet des anomalies cochées + diagnostic texte
@@ -922,10 +736,8 @@ elif menu == "🛠️ Maintenance Préventive (UAA5)":
                     "Statut": "⏳ En attente validation prof"
                 }
                 enregistrer_ot(nouvel_ot, mode_gsheet)
-                consommer_feu_vert_lmra(email_eleve, mode_gsheet)
                 st.session_state.heure_debut_ot = datetime.now().time().replace(second=0, microsecond=0)
-                st.session_state.pieges_lmra = {}
-                st.success(f"Rapport **{nouvel_id}** enregistré ({etat_machine_final}) ! Appelez Mr Piret pour validation.")
+                st.success(f"Rapport **{nouvel_id}** enregistré ({etat_machine_final}) ! Appelez Mr Piret pour la validation finale.")
 
 # ==============================================================================
 # VUES EN ATTENTE : CURATIF & RÉALISATION
@@ -939,10 +751,10 @@ elif menu == "🔌 Réalisation & Câblage (À venir)":
     st.info("Ce module intégrera les codes exercices (EX/SA/TP), le câblage et le paramétrage variateur/API.")
 
 # ==============================================================================
-# VUE 5 : VALIDATION PROFESSEUR (FEUX VERTS LMRA + VALIDATION OT)
+# VUE 5 : VALIDATION PROFESSEUR (VALIDATION FINALE PAR PIN)
 # ==============================================================================
 elif menu == "🔐 Validation Professeur":
-    st.header("Espace Professeur — Permis LMRA & Validation des rapports GMAO")
+    st.header("Espace Professeur — Validation finale des rapports GMAO")
     pin = st.text_input("Code PIN Professeur", type="password")
 
     if pin == CODE_PIN_PROF:
@@ -952,29 +764,6 @@ elif menu == "🔐 Validation Professeur":
             st.rerun()
         bar_r.link_button("📊 Google Sheet", SHEET_URL, use_container_width=True)
 
-        # --- SECTION 1 : DEMANDES DE FEU VERT LMRA EN ATTENTE ---
-        st.subheader("🔑 Demandes de Feu Vert LMRA (Permis de travail à distance)")
-        demandes_lmra = lister_demandes_lmra(mode_gsheet)
-        if not demandes_lmra:
-            st.info("Aucune demande de déblocage LMRA en attente.")
-        else:
-            for idx_d, dem in enumerate(demandes_lmra):
-                p_dem, n_dem = extraire_identite_email(dem["Email_Eleve"])
-                with st.container(border=True):
-                    cd1, cd2 = st.columns([4, 1])
-                    with cd1:
-                        st.markdown(f"**{p_dem} {n_dem}** (`{dem['Email_Eleve']}` — {dem['Classe']}) • *{dem['Date_Demande']}*")
-                        st.warning(f"**Motif :** {dem['Motif_Blocage']}")
-                    with cd2:
-                        if st.button("🟢 Accorder Feu Vert", key=f"fv_{idx_d}_{dem['Email_Eleve']}", type="primary", use_container_width=True):
-                            accorder_feu_vert_lmra(dem.get("row_idx"), dem["Email_Eleve"], mode_gsheet)
-                            st.toast(f"Feu vert LMRA accordé à {p_dem} {n_dem} !")
-                            st.rerun()
-
-        st.divider()
-
-        # --- SECTION 2 : RAPPORTS D'INTERVENTION EN ATTENTE DE CLÔTURE ---
-        st.subheader("📋 Rapports GMAO en attente de validation")
         en_attente = [ot for ot in ordres_travail if "attente" in str(ot.get("Statut", ""))]
 
         if not en_attente:
